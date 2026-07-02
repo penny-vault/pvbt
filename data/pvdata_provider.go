@@ -42,6 +42,7 @@ import (
 var _ BatchProvider = (*PVDataProvider)(nil)
 var _ AssetProvider = (*PVDataProvider)(nil)
 var _ RatingProvider = (*PVDataProvider)(nil)
+var _ ActiveAssetProvider = (*PVDataProvider)(nil)
 var _ IndexProvider = (*PVDataProvider)(nil)
 var _ interface{ Dimension() string } = (*PVDataProvider)(nil)
 var _ FundamentalsByDateKeyProvider = (*PVDataProvider)(nil)
@@ -987,6 +988,45 @@ func (p *PVDataProvider) RatedAssets(ctx context.Context, analyst string, filter
 		aa, scanErr := scanPgxAsset(rows)
 		if scanErr != nil {
 			return nil, fmt.Errorf("pvdata: scan rated asset: %w", scanErr)
+		}
+
+		assets = append(assets, aa)
+	}
+
+	return assets, rows.Err()
+}
+
+// ActiveAssets returns every asset active on asOfDate: listed on or before the
+// date and either never delisted or delisted after it. Assets with no listing
+// date are treated as listed from inception, so they are included on every date
+// up to their delisting. No asset-type filter is applied, so the result
+// includes common stock, ETFs, ADRs, and funds alike.
+func (p *PVDataProvider) ActiveAssets(ctx context.Context, asOfDate time.Time) ([]asset.Asset, error) {
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pvdata: acquire connection: %w", err)
+	}
+	defer conn.Release()
+
+	rows, err := conn.Query(ctx,
+		`SELECT composite_figi, ticker, name, asset_type, primary_exchange,
+		        sector, industry, sic_code, cik, listed, delisted
+		 FROM assets
+		 WHERE (listed IS NULL OR listed <= $1)
+		   AND (delisted IS NULL OR delisted > $1)`,
+		asOfDate,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("pvdata: query active assets: %w", err)
+	}
+	defer rows.Close()
+
+	var assets []asset.Asset
+
+	for rows.Next() {
+		aa, scanErr := scanPgxAsset(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("pvdata: scan active asset: %w", scanErr)
 		}
 
 		assets = append(assets, aa)

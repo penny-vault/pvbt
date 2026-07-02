@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Strategies can declare an active-assets universe that holds every instrument listed and not yet delisted on the simulation date, re-resolving as assets list and delist over the backtest.
+
 ## [0.11.0] - 2026-06-08
 
 ### Added

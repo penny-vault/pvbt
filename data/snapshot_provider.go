@@ -23,6 +23,7 @@ var (
 	_ AssetProvider                 = (*SnapshotProvider)(nil)
 	_ IndexProvider                 = (*SnapshotProvider)(nil)
 	_ RatingProvider                = (*SnapshotProvider)(nil)
+	_ ActiveAssetProvider           = (*SnapshotProvider)(nil)
 	_ HolidayProvider               = (*SnapshotProvider)(nil)
 	_ FundamentalsByDateKeyProvider = (*SnapshotProvider)(nil)
 )
@@ -706,6 +707,39 @@ func (p *SnapshotProvider) RatedAssets(ctx context.Context, analyst string, filt
 		aa, scanErr := scanAssetRow(rows)
 		if scanErr != nil {
 			return nil, fmt.Errorf("snapshot provider: scan rated asset: %w", scanErr)
+		}
+
+		assets = append(assets, aa)
+	}
+
+	return assets, rows.Err()
+}
+
+// -- ActiveAssetProvider --
+
+func (p *SnapshotProvider) ActiveAssets(ctx context.Context, forDate time.Time) ([]asset.Asset, error) {
+	dateStr := forDate.Format("2006-01-02")
+
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT a.composite_figi, a.ticker, a.name, a.asset_type, a.primary_exchange,
+		        a.sector, a.industry, a.sic_code, a.cik, a.listed, a.delisted
+		 FROM active_assets aa
+		 JOIN assets a ON a.composite_figi = aa.composite_figi
+		 WHERE aa.event_date = ?
+		 ORDER BY a.ticker`,
+		dateStr,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot provider: query active assets: %w", err)
+	}
+	defer rows.Close()
+
+	var assets []asset.Asset
+
+	for rows.Next() {
+		aa, scanErr := scanAssetRow(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("snapshot provider: scan active asset: %w", scanErr)
 		}
 
 		assets = append(assets, aa)

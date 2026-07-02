@@ -4,10 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/bytedance/sonic"
 	"math"
 	"strings"
 	"time"
+
+	"github.com/bytedance/sonic"
 
 	"github.com/penny-vault/pvbt/asset"
 	"github.com/penny-vault/pvbt/tradecron"
@@ -21,26 +22,29 @@ var (
 	_ AssetProvider                 = (*SnapshotRecorder)(nil)
 	_ IndexProvider                 = (*SnapshotRecorder)(nil)
 	_ RatingProvider                = (*SnapshotRecorder)(nil)
+	_ ActiveAssetProvider           = (*SnapshotRecorder)(nil)
 	_ HolidayProvider               = (*SnapshotRecorder)(nil)
 	_ FundamentalsByDateKeyProvider = (*SnapshotRecorder)(nil)
 )
 
 // SnapshotRecorderConfig holds the providers to wrap.
 type SnapshotRecorderConfig struct {
-	BatchProvider  BatchProvider
-	AssetProvider  AssetProvider
-	IndexProvider  IndexProvider  // optional
-	RatingProvider RatingProvider // optional
+	BatchProvider       BatchProvider
+	AssetProvider       AssetProvider
+	IndexProvider       IndexProvider       // optional
+	RatingProvider      RatingProvider      // optional
+	ActiveAssetProvider ActiveAssetProvider // optional
 }
 
 // SnapshotRecorder wraps real data providers, delegates every call, and
 // writes the results to a SQLite snapshot database.
 type SnapshotRecorder struct {
-	db             *sql.DB
-	batchProvider  BatchProvider
-	assetProvider  AssetProvider
-	indexProvider  IndexProvider
-	ratingProvider RatingProvider
+	db                  *sql.DB
+	batchProvider       BatchProvider
+	assetProvider       AssetProvider
+	indexProvider       IndexProvider
+	ratingProvider      RatingProvider
+	activeAssetProvider ActiveAssetProvider
 }
 
 // NewSnapshotRecorder opens (or creates) the SQLite file at path, creates
@@ -57,11 +61,12 @@ func NewSnapshotRecorder(path string, cfg SnapshotRecorderConfig) (*SnapshotReco
 	}
 
 	return &SnapshotRecorder{
-		db:             db,
-		batchProvider:  cfg.BatchProvider,
-		assetProvider:  cfg.AssetProvider,
-		indexProvider:  cfg.IndexProvider,
-		ratingProvider: cfg.RatingProvider,
+		db:                  db,
+		batchProvider:       cfg.BatchProvider,
+		assetProvider:       cfg.AssetProvider,
+		indexProvider:       cfg.IndexProvider,
+		ratingProvider:      cfg.RatingProvider,
+		activeAssetProvider: cfg.ActiveAssetProvider,
 	}, nil
 }
 
@@ -811,6 +816,59 @@ func (r *SnapshotRecorder) recordRatedAssets(analyst string, filter RatingFilter
 	dateStr := forDate.Format("2006-01-02")
 	for _, a := range assets {
 		if _, err := stmt.Exec(analyst, string(filterJSON), dateStr, a.CompositeFigi, a.Ticker); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+// -- ActiveAssetProvider --
+
+// ActiveAssets delegates to the inner ActiveAssetProvider and records the
+// resolved membership so the snapshot reproduces the exact set per date.
+func (r *SnapshotRecorder) ActiveAssets(ctx context.Context, forDate time.Time) ([]asset.Asset, error) {
+	if r.activeAssetProvider == nil {
+		return nil, nil
+	}
+
+	assets, err := r.activeAssetProvider.ActiveAssets(ctx, forDate)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := r.recordAssets(assets); err != nil {
+		return nil, fmt.Errorf("snapshot recorder: record active assets metadata: %w", err)
+	}
+
+	if err := r.recordActiveAssets(forDate, assets); err != nil {
+		return nil, fmt.Errorf("snapshot recorder: record active assets: %w", err)
+	}
+
+	return assets, nil
+}
+
+func (r *SnapshotRecorder) recordActiveAssets(forDate time.Time, assets []asset.Asset) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if rollbackErr := tx.Rollback(); rollbackErr != nil {
+			_ = rollbackErr
+		}
+	}()
+
+	stmt, err := tx.Prepare("INSERT OR IGNORE INTO active_assets (event_date, composite_figi, ticker) VALUES (?, ?, ?)")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	dateStr := forDate.Format("2006-01-02")
+	for _, a := range assets {
+		if _, err := stmt.Exec(dateStr, a.CompositeFigi, a.Ticker); err != nil {
 			return err
 		}
 	}

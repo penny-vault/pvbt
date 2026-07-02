@@ -109,10 +109,11 @@ func runSnapshot(cmd *cobra.Command, strategy engine.Strategy) error {
 	}
 
 	recorder, err := data.NewSnapshotRecorder(outputPath, data.SnapshotRecorderConfig{
-		BatchProvider:  provider,
-		AssetProvider:  provider,
-		RatingProvider: provider,
-		IndexProvider:  provider,
+		BatchProvider:       provider,
+		AssetProvider:       provider,
+		RatingProvider:      provider,
+		IndexProvider:       provider,
+		ActiveAssetProvider: provider,
 	})
 	if err != nil {
 		provider.Close()

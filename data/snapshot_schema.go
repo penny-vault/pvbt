@@ -76,6 +76,13 @@ func CreateSnapshotSchema(db *sql.DB) error {
 			PRIMARY KEY (analyst, filter_values, event_date, composite_figi)
 		)`,
 
+		`CREATE TABLE IF NOT EXISTS active_assets (
+			event_date TEXT NOT NULL,
+			composite_figi TEXT NOT NULL,
+			ticker TEXT NOT NULL,
+			PRIMARY KEY (event_date, composite_figi)
+		)`,
+
 		`CREATE TABLE IF NOT EXISTS index_members (
 			index_name TEXT NOT NULL,
 			event_date TEXT NOT NULL,
