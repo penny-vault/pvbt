@@ -17,6 +17,7 @@ package data
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/penny-vault/pvbt/asset"
@@ -79,6 +80,23 @@ type IndexProvider interface {
 // so the engine can initialize tradecron automatically during Backtest.
 type HolidayProvider interface {
 	FetchMarketHolidays(ctx context.Context) ([]tradecron.MarketHoliday, error)
+}
+
+// LoadMarketHolidays initializes the tradecron holiday calendar from provider.
+// It does nothing when the calendar is already initialized.
+func LoadMarketHolidays(ctx context.Context, provider HolidayProvider) error {
+	if tradecron.HolidaysInitialized() {
+		return nil
+	}
+
+	holidays, err := provider.FetchMarketHolidays(ctx)
+	if err != nil {
+		return fmt.Errorf("loading market holidays: %w", err)
+	}
+
+	tradecron.SetMarketHolidays(holidays)
+
+	return nil
 }
 
 // FundamentalsByDateKeyProvider is implemented by providers that can

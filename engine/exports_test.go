@@ -189,3 +189,14 @@ func SetAccountForTest(eng *Engine, acct portfolio.PortfolioManager) {
 func ComputeMetricsForTest(stats portfolio.PortfolioStats, date time.Time, metrics []portfolio.PerformanceMetric, appendMetric func(portfolio.MetricRow)) int {
 	return computeMetrics(stats, date, metrics, appendMetric)
 }
+
+// LiveFirstTradeCheckForTest runs the check RunLive performs at every close
+// for assets that had no price at startup.
+func (e *Engine) LiveFirstTradeCheckForTest(ctx context.Context) (bool, error) {
+	return e.resolveFirstTrades(ctx, &e.specialDays)
+}
+
+// NextFiringForTest returns the next time RunLive would run Compute.
+func (e *Engine) NextFiringForTest(after time.Time) time.Time {
+	return e.specialDays.nextFiring(e.schedule, after)
+}

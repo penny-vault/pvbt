@@ -16,6 +16,7 @@ import (
 	"github.com/penny-vault/pvbt/data"
 	"github.com/penny-vault/pvbt/engine"
 	"github.com/penny-vault/pvbt/portfolio"
+	"github.com/penny-vault/pvbt/tradecron"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -170,6 +171,13 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 	if err != nil {
 		return err
 	}
+
+	// Date the initial deposit on the day the backtest actually begins.
+	if err := data.LoadMarketHolidays(log.Logger.WithContext(context.Background()), provider); err != nil {
+		return err
+	}
+
+	start = tradecron.FirstTradingDay(start)
 
 	acct := portfolio.New(
 		portfolio.WithCash(cash, start),

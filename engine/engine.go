@@ -41,6 +41,8 @@ type Engine struct {
 	providers     []data.DataProvider
 	assetProvider data.AssetProvider
 	schedule      *tradecron.TradeCron
+	specialDays   specialDays
+	setupDays     *specialDays // receives ScheduleOnce calls; nil outside Setup
 	benchmark     asset.Asset
 
 	// Risk-free rate (DGS3MO) state.
@@ -98,6 +100,9 @@ func New(strategy Strategy, opts ...Option) *Engine {
 		strategy: strategy,
 		assets:   make(map[string]asset.Asset),
 	}
+	// Lets callers invoke a strategy's Setup directly, outside a run.
+	eng.setupDays = &eng.specialDays
+
 	for _, opt := range opts {
 		opt(eng)
 	}
@@ -1336,7 +1341,7 @@ func (e *Engine) prefetchHousekeepingPrices(ctx context.Context, acct portfolio.
 }
 
 // PredictedPortfolio runs the strategy's Compute against a shadow copy of the
-// current portfolio using the next scheduled trade date. Data is forward-filled
+// current portfolio using the next regular or special trade date. Data is forward-filled
 // from the last available date to the predicted date. The strategy is unaware
 // it is a prediction run. Child strategy accounts are also cloned so that
 // ChildAllocations returns correct weights during the prediction run.
@@ -1350,7 +1355,7 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 	}
 
 	// Determine the next trade date.
-	predictedDate := e.schedule.Next(e.currentDate)
+	predictedDate := e.specialDays.nextFiring(e.schedule, e.currentDate)
 
 	// Clone the current account.
 	clone := e.account.Clone()
@@ -1374,12 +1379,13 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 			clonedAccount.SetBroker(clonedBroker)
 
 			clonedChildren[idx] = &childEntry{
-				strategy: child.strategy,
-				name:     child.name,
-				weight:   child.weight,
-				schedule: child.schedule,
-				account:  clonedAccount,
-				broker:   clonedBroker,
+				strategy:    child.strategy,
+				name:        child.name,
+				weight:      child.weight,
+				schedule:    child.schedule,
+				specialDays: child.specialDays,
+				account:     clonedAccount,
+				broker:      clonedBroker,
 			}
 			clonedByName[child.name] = clonedChildren[idx]
 		}
@@ -1422,7 +1428,7 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 			continue
 		}
 
-		nextChildDate := child.schedule.Next(predictedDate.Add(-time.Nanosecond))
+		nextChildDate := child.specialDays.nextFiring(child.schedule, predictedDate.Add(-time.Nanosecond))
 		if nextChildDate.Format("2006-01-02") != predictedDate.Format("2006-01-02") {
 			continue
 		}

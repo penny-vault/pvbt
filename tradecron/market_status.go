@@ -264,3 +264,21 @@ func mustLoadNewYork() *time.Location {
 
 	return nyc
 }
+
+// FirstTradingDay returns the first trading day on or after the calendar date
+// that date names in its own location. A date that is already a trading day is
+// returned unchanged; otherwise the result is midnight Eastern.
+func FirstTradingDay(date time.Time) time.Time {
+	status := NewMarketStatus(&RegularHours)
+
+	day := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, status.tz)
+	if status.IsMarketDay(day) {
+		return date
+	}
+
+	for !status.IsMarketDay(day) {
+		day = day.AddDate(0, 0, 1)
+	}
+
+	return day
+}

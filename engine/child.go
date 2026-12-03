@@ -30,12 +30,13 @@ import (
 // childEntry holds all bookkeeping for a single child strategy discovered
 // on a parent strategy struct via reflection.
 type childEntry struct {
-	strategy Strategy
-	name     string  // from pvbt tag or lowercased field name
-	weight   float64 // from weight tag
-	schedule *tradecron.TradeCron
-	account  portfolio.PortfolioManager
-	broker   *SimulatedBroker
+	strategy    Strategy
+	name        string  // from pvbt tag or lowercased field name
+	weight      float64 // from weight tag
+	schedule    *tradecron.TradeCron
+	specialDays specialDays
+	account     portfolio.PortfolioManager
+	broker      *SimulatedBroker
 }
 
 // discoverChildren reflects over parentStrategy's exported fields and
