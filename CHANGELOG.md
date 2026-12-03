@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-02
+
 ### Security
 
 - Updated third-party dependencies fix known vulnerabilities in WebSocket connections, decompression, and text handling.
@@ -464,7 +466,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotate portfolio decisions with justifications for audit trails.
 - Save and reload complete backtest results between sessions.
 
-[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.12.2...HEAD
+[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.12.3...HEAD
+[0.12.3]: https://github.com/penny-vault/pvbt/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/penny-vault/pvbt/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/penny-vault/pvbt/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/penny-vault/pvbt/compare/v0.11.1...v0.12.0
