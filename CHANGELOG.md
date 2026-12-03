@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Updated third-party dependencies fix known vulnerabilities in WebSocket connections, decompression, and text handling.
+
 ## [0.12.2] - 2026-07-14
 
 ### Added
