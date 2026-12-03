@@ -51,6 +51,13 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 		e.assets[a.Ticker] = a
 	}
 
+	// 1b. Load market holidays from the first provider that supports it.
+	if hp := e.findHolidayProvider(); hp != nil {
+		if err := data.LoadMarketHolidays(ctx, hp); err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
+		}
+	}
+
 	// 2. Hydrate strategy fields from default tags.
 	if err := hydrateFields(e, e.strategy); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
@@ -62,7 +69,7 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 	}
 
 	// 4. Call strategy.Setup.
-	e.strategy.Setup(e)
+	e.setupStrategy(e.strategy, &e.specialDays)
 
 	// 4b. If Setup did not set schedule/benchmark, try Describe().
 	if desc, ok := e.strategy.(Descriptor); ok {
@@ -109,6 +116,11 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 	// 5. Validate.
 	if e.schedule == nil {
 		return nil, fmt.Errorf("engine: strategy %q did not set a schedule during Setup", e.strategy.Name())
+	}
+
+	// 5b. Resolve special days; past dates run at the next close.
+	if err := e.resolveSpecialDays(ctx, time.Now()); err != nil {
+		return nil, err
 	}
 
 	// 6. Create and configure account.
@@ -212,7 +224,7 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 		for {
 			// a. Compute next fire time for both schedules.
 			now := time.Now()
-			nextStrategy := e.schedule.Next(now)
+			nextStrategy := e.specialDays.nextFiring(e.schedule, now)
 			nextDaily := dailySchedule.Next(now)
 
 			// Fire at whichever schedule comes sooner. An intraday strategy
@@ -284,7 +296,18 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 				zerolog.Ctx(stepCtx).Error().Err(marginErr).Msg("margin call handling failed")
 			}
 
-			// g-h. Run strategy only on strategy-schedule days.
+			// An awaited asset that has started trading makes this close a
+			// special day.
+			if isDaily {
+				started, firstTradeErr := e.resolveFirstTrades(stepCtx, &e.specialDays)
+				if firstTradeErr != nil {
+					zerolog.Ctx(stepCtx).Error().Err(firstTradeErr).Msg("first trade lookup failed")
+				}
+
+				isStrategy = isStrategy || started
+			}
+
+			// g-h. Run strategy only on regular and special strategy days.
 			if isStrategy {
 				if sb, ok := e.broker.(*SimulatedBroker); ok {
 					sb.SetPriceProvider(e, e.currentDate)

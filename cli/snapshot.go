@@ -10,6 +10,7 @@ import (
 	"github.com/penny-vault/pvbt/data"
 	"github.com/penny-vault/pvbt/engine"
 	"github.com/penny-vault/pvbt/portfolio"
+	"github.com/penny-vault/pvbt/tradecron"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 
@@ -122,6 +123,16 @@ func runSnapshot(cmd *cobra.Command, strategy engine.Strategy) error {
 
 		return fmt.Errorf("create snapshot recorder: %w", err)
 	}
+
+	// Date the initial deposit on the day the backtest actually begins.
+	if err := data.LoadMarketHolidays(ctx, recorder); err != nil {
+		recorder.Close()
+		provider.Close()
+
+		return err
+	}
+
+	start = tradecron.FirstTradingDay(start)
 
 	acct := portfolio.New(
 		portfolio.WithCash(cash, start),

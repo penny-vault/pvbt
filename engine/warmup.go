@@ -104,8 +104,8 @@ func (e *Engine) validateWarmup(ctx context.Context, start, end time.Time) (time
 		return time.Time{}, fmt.Errorf("engine: negative warmup value %d", e.warmup)
 	}
 
-	// Resolve start to the first scheduled trading date.
-	firstTradeDate := e.schedule.Next(start.Add(-time.Nanosecond))
+	// Resolve start to the first date Compute runs.
+	firstTradeDate := e.specialDays.nextFiring(e.schedule, start.Add(-time.Nanosecond))
 
 	// Collect assets to validate.
 	strategyAssets := collectStrategyAssets(e.strategy, e.benchmark)

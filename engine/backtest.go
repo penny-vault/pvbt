@@ -64,16 +64,14 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	}
 
 	// 1b. Load market holidays from the first provider that supports it.
-	if !tradecron.HolidaysInitialized() {
-		if hp := e.findHolidayProvider(); hp != nil {
-			holidays, err := hp.FetchMarketHolidays(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("engine: loading market holidays: %w", err)
-			}
-
-			tradecron.SetMarketHolidays(holidays)
+	if hp := e.findHolidayProvider(); hp != nil {
+		if err := data.LoadMarketHolidays(ctx, hp); err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
 		}
 	}
+
+	// The run begins on the first trading day on or after the requested start.
+	start = tradecron.FirstTradingDay(start)
 
 	// 1c. Discover child strategies before hydrating parent.
 	e.childrenByName = make(map[string]*childEntry)
@@ -92,7 +90,7 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	}
 
 	// 4. Call strategy.Setup.
-	e.strategy.Setup(e)
+	e.setupStrategy(e.strategy, &e.specialDays)
 
 	// 4b. If Setup did not set schedule/benchmark, try Describe().
 	if desc, ok := e.strategy.(Descriptor); ok {
@@ -142,7 +140,7 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 			return nil, fmt.Errorf("engine: hydrating child %q: %w", child.name, err)
 		}
 
-		child.strategy.Setup(e)
+		e.setupStrategy(child.strategy, &child.specialDays)
 
 		// Extract schedule from Describe().
 		if desc, ok := child.strategy.(Descriptor); ok {
@@ -181,13 +179,26 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	// 5b. Initialize data cache early so validateWarmup can use fetchRange.
 	e.cache = newDataCache(e.cacheMaxBytes)
 
+	// Resolve special days against the requested start so warmup validation
+	// covers the first Compute.
+	if err := e.resolveSpecialDays(ctx, start); err != nil {
+		return nil, err
+	}
+
 	// 5c. Validate warmup data availability; may adjust start in permissive mode.
 	adjustedStart, warmupErr := e.validateWarmup(ctx, start, end)
 	if warmupErr != nil {
 		return nil, warmupErr
 	}
 
-	start = adjustedStart
+	// Warmup validation may have moved the start past some special days.
+	if !adjustedStart.Equal(start) {
+		start = adjustedStart
+
+		if err := e.resolveSpecialDays(ctx, start); err != nil {
+			return nil, err
+		}
+	}
 
 	// 5d. Trim end to the latest trading day for which EOD data should be
 	// available given the current wall-clock time. This keeps the step loop
@@ -307,11 +318,20 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	// emits multiple firings per date; the loop below invokes Compute
 	// once per firing, advancing engine.currentTime to each timestamp.
 	parentFiringsByDate := make(map[string][]time.Time)
-	cur := e.schedule.Next(start.Add(-time.Nanosecond))
+	cur := e.specialDays.nextFiring(e.schedule, start.Add(-time.Nanosecond))
 
 	for !cur.After(end) {
 		key := cur.Format("2006-01-02")
 		parentFiringsByDate[key] = append(parentFiringsByDate[key], cur)
+		cur = e.specialDays.nextFiring(e.schedule, cur.Add(time.Nanosecond))
+	}
+
+	// Metrics are computed only on dates the regular schedule fires.
+	regularDates := make(map[string]bool)
+
+	cur = e.schedule.Next(start.Add(-time.Nanosecond))
+	for !cur.After(end) {
+		regularDates[cur.Format("2006-01-02")] = true
 		cur = e.schedule.Next(cur.Add(time.Nanosecond))
 	}
 
@@ -325,11 +345,11 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 
 		firings := make(map[string][]time.Time)
 
-		childCur := child.schedule.Next(start.Add(-time.Nanosecond))
+		childCur := child.specialDays.nextFiring(child.schedule, start.Add(-time.Nanosecond))
 		for !childCur.After(end) {
 			key := childCur.Format("2006-01-02")
 			firings[key] = append(firings[key], childCur)
-			childCur = child.schedule.Next(childCur.Add(time.Nanosecond))
+			childCur = child.specialDays.nextFiring(child.schedule, childCur.Add(time.Nanosecond))
 		}
 
 		childFiringsByDate[child.name] = firings
@@ -341,6 +361,7 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	type backtestStep struct {
 		date          time.Time
 		parentFirings []time.Time
+		regular       bool                   // the regular schedule fires on this date
 		childFirings  map[string][]time.Time // child name -> firings within this date
 	}
 
@@ -365,6 +386,7 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 		steps = append(steps, backtestStep{
 			date:          cur,
 			parentFirings: parentFiringsByDate[calKey],
+			regular:       regularDates[calKey],
 			childFirings:  childFires,
 		})
 		cur = dailySchedule.Next(cur.Add(time.Nanosecond))
@@ -534,8 +556,9 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 			}
 		}
 
-		// 18b. Compute registered metrics only on strategy dates.
-		if hasParentFiring {
+		// 18b. Compute registered metrics only on regular strategy dates;
+		// special days add no metric rows.
+		if step.regular {
 			if statsProvider, ok := acct.(portfolio.PortfolioStats); ok {
 				e.measurementsEvaluated += computeMetrics(statsProvider, date, acct.RegisteredMetrics(), acct.AppendMetric)
 			}
@@ -576,11 +599,11 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	return acct, nil
 }
 
-// recordPrediction runs PredictedPortfolio for the next scheduled trade date
+// recordPrediction runs PredictedPortfolio for the next regular or special trade date
 // and stores the resulting trades and holdings on acct so they are persisted
 // with the rest of the portfolio state.
 func (e *Engine) recordPrediction(ctx context.Context, acct portfolio.PortfolioManager) error {
-	predictedDate := e.schedule.Next(e.currentDate)
+	predictedDate := e.specialDays.nextFiring(e.schedule, e.currentDate)
 	baseTxnCount := len(acct.Transactions())
 	baseAnnCount := len(acct.Annotations())
 

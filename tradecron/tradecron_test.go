@@ -596,3 +596,23 @@ var _ = Describe("TradeCron", func() {
 		})
 	})
 })
+
+var _ = Describe("FirstTradingDay", func() {
+	It("moves to the next trading day only when needed", func() {
+		nyc, err := time.LoadLocation("America/New_York")
+		Expect(err).NotTo(HaveOccurred())
+
+		newYear := time.Date(2026, 1, 1, 0, 0, 0, 0, nyc)
+		tradecron.SetMarketHolidays([]tradecron.MarketHoliday{{Date: newYear}})
+		DeferCleanup(func() { tradecron.SetMarketHolidays(nil) })
+
+		Expect(tradecron.FirstTradingDay(newYear)).To(Equal(newYear.AddDate(0, 0, 1)))
+
+		// January 3, 2026 is a Saturday, even when named in UTC.
+		saturday := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
+		Expect(tradecron.FirstTradingDay(saturday)).To(Equal(time.Date(2026, 1, 5, 0, 0, 0, 0, nyc)))
+
+		tradingDay := time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC)
+		Expect(tradecron.FirstTradingDay(tradingDay)).To(Equal(tradingDay))
+	})
+})

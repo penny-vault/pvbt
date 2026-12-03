@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Strategies can trade on one-off days outside their regular schedule with `ScheduleOnce` and `ScheduleOnFirstTrade`, and look up when an asset began trading with `FirstTradeDate`.
+
+### Changed
+
+- Backtests begin on the first trading day on or after the requested start date, and the initial deposit and reported start use that day.
+
+### Fixed
+
+- Live trading loads the market holiday calendar at startup instead of crashing.
+
 ## [0.13.0] - 2026-12-02
 
 ### Added

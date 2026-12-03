@@ -43,6 +43,43 @@ When constructing a `tradecron` schedule directly, two other sessions are availa
 
 The schedule is required; the engine returns an error if none is set. All times are Eastern.
 
+## Start date
+
+A backtest begins on the first trading day on or after the requested start date. A start of January 1 becomes January 2 (or the next trading day), and the initial deposit and the reported run start use that day. A start that is already a trading day is unchanged.
+
+This does not change when `Compute` runs: a `@monthend` strategy still waits for the first month-end unless it adds a special day.
+
+## Special trading days
+
+A strategy can run `Compute` on individual days in addition to its regular schedule by calling these methods from `Setup`:
+
+| Method | Effect |
+|--------|--------|
+| `eng.ScheduleOnce(date)` | Runs `Compute` once, at the close of the first trading day on or after `date`. |
+| `eng.ScheduleOnFirstTrade(asset)` | Runs `Compute` once, at the close of the first day `asset` trades. |
+| `eng.FirstTradeDate(asset)` | Returns the first day `asset` has a closing price, and `false` if it has none. |
+
+For example, a buy-and-hold strategy on a `@monthend` schedule can invest on its first day and buy each later holding as soon as it trades:
+
+```go
+func (s *BuyAndHold) Setup(eng *engine.Engine) {
+    for _, holding := range s.Holdings {
+        eng.ScheduleOnFirstTrade(holding.Asset)
+    }
+}
+```
+
+- A date before the start of the run fires on the first day of the run.
+- Special days that coincide with each other, or with a regular firing at the close, run `Compute` once.
+- Performance metrics are not computed on special days, so they add no metric rows.
+- The next-trade prediction uses the next special or regular day, whichever comes first.
+- A child strategy's special days apply to that child only.
+
+In live mode:
+
+- A past date fires again on the first trading day after every restart, so **`Compute` must be safe to repeat**.
+- `ScheduleOnFirstTrade` checks for a first price at every close. Closing prices are usually published after the close, so `Compute` normally runs on the asset's second trading day. `FirstTradeDate` is evaluated only once, during `Setup`, so use `ScheduleOnFirstTrade` for assets that have not started trading.
+
 ## Intra-day firings
 
 A schedule may emit more than one timestamp per trading day. Cron expressions like `0 10,14 * * MON-FRI` (10:00 and 14:00 Eastern, weekdays) cause `Compute` to fire twice per trading day; the engine advances its simulation time to each firing in sequence and calls `Compute` once per firing.
