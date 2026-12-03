@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-02
+
 ### Added
 
 - Strategies can take a list of weighted assets with `portfolio.WeightedAssetList`, limit a parameter to allowed values with the `choices` tag or to a range with the `min` and `max` tags, and define their own parameter types.
@@ -476,7 +478,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotate portfolio decisions with justifications for audit trails.
 - Save and reload complete backtest results between sessions.
 
-[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.12.3...HEAD
+[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/penny-vault/pvbt/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/penny-vault/pvbt/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/penny-vault/pvbt/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/penny-vault/pvbt/compare/v0.12.0...v0.12.1
