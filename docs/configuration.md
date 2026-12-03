@@ -4,7 +4,7 @@ Strategy parameters are defined as exported struct fields with struct tags. The 
 
 ## Struct tags
 
-Four tags control how a field is exposed:
+These tags control how a field is exposed:
 
 | Tag | Purpose | Example |
 |-----|---------|---------|
@@ -12,6 +12,10 @@ Four tags control how a field is exposed:
 | `desc` | Description for help text | `desc:"ETFs to invest in"` |
 | `default` | Default value (parsed from string) | `default:"VOO,SCZ"` |
 | `suggest` | Named presets (pipe-delimited `name=value`) | `suggest:"Classic=VFINX,PRIDX"` |
+| `choices` | Allowed values (pipe-delimited) | `choices:"Weekly\|Monthly"` |
+| `min`, `max` | Limits of an `int` or `float64` | `min:"0" max:"9"` |
+
+A `string` field with `choices` takes one of the values. A `[]string` field takes any number of them, separated by commas (`--factors Value,Momentum`). Any other value is an error.
 
 ## Supported field types
 
@@ -24,6 +28,10 @@ Four tags control how a field is exposed:
 | `time.Duration` | Go duration string | `default:"720h"` |
 | `asset.Asset` | Ticker symbol | `default:"SPY"` |
 | `universe.Universe` | Comma-separated tickers | `default:"VOO,SCZ,EFA"` |
+| `portfolio.WeightedAssetList` | Comma-separated `TICKER:WEIGHT` pairs | `default:"SPY:0.6,IEF:0.4"` |
+| `[]string` with `choices` | Comma-separated choices | `default:"Value,Momentum"` |
+
+Any type that implements `encoding.TextMarshaler` and `encoding.TextUnmarshaler` also works as a parameter. If it holds tickers, implement `engine.AssetResolver` so the engine can look them up.
 
 ## Example
 
@@ -45,6 +53,8 @@ Before calling `Setup`, the engine reflects over the strategy struct and process
 2. Otherwise, the `default` tag value is parsed into the field's type.
 3. For `asset.Asset` fields, the ticker is resolved via `e.Asset()`.
 4. For `universe.Universe` fields, the comma-separated tickers are resolved and wrapped in a `StaticUniverse` via `e.Universe()`.
+
+Tickers that the user sets are also resolved for fields without a `default` tag.
 
 ## CLI integration
 

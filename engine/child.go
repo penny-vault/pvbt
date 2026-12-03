@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/penny-vault/pvbt/asset"
 	"github.com/penny-vault/pvbt/portfolio"
 	"github.com/penny-vault/pvbt/tradecron"
 )
@@ -138,7 +139,7 @@ func (eng *Engine) discoverChildren(parentStrategy Strategy, visited map[uintptr
 			}
 
 			for paramName, paramValue := range presetValues {
-				if err := applyParamValue(childStrategy, paramName, paramValue); err != nil {
+				if err := eng.applyParamValue(childStrategy, paramName, paramValue); err != nil {
 					return fmt.Errorf("discoverChildren: field %s: applying preset %q param %q: %w",
 						field.Name, presetTag, paramName, err)
 				}
@@ -155,7 +156,7 @@ func (eng *Engine) discoverChildren(parentStrategy Strategy, visited map[uintptr
 						field.Name, pair)
 				}
 
-				if err := applyParamValue(childStrategy, parts[0], parts[1]); err != nil {
+				if err := eng.applyParamValue(childStrategy, parts[0], parts[1]); err != nil {
 					return fmt.Errorf("discoverChildren: field %s: applying param %q: %w",
 						field.Name, pair, err)
 				}
@@ -194,9 +195,10 @@ func (eng *Engine) discoverChildren(parentStrategy Strategy, visited map[uintptr
 }
 
 // applyParamValue sets a field on the target strategy struct to the given
-// string value. Field matching is by pvbt tag name or lowercased field name.
-// Supported types: string, int, float64, bool, time.Duration.
-func applyParamValue(target Strategy, paramName string, rawValue string) error {
+// string value. Fields are matched by parameter name (see ParameterName).
+// Supported types: string, int, float64, bool, time.Duration, asset.Asset,
+// universe.Universe, and text parameters (see IsTextParameter).
+func (eng *Engine) applyParamValue(target Strategy, paramName string, rawValue string) error {
 	val := reflect.ValueOf(target)
 	if val.Kind() == reflect.Pointer {
 		val = val.Elem()
@@ -213,18 +215,36 @@ func applyParamValue(target Strategy, paramName string, rawValue string) error {
 			continue
 		}
 
-		name := field.Tag.Get("pvbt")
-		if name == "" {
-			name = strings.ToLower(field.Name)
-		}
-
-		if name != paramName {
+		// An untagged field also answers to its lowercased name.
+		matchesLowercase := field.Tag.Get("pvbt") == "" && paramName == strings.ToLower(field.Name)
+		if paramName != ParameterName(field) && !matchesLowercase {
 			continue
 		}
 
 		fieldValue := val.Field(fieldIdx)
 		if !fieldValue.CanSet() {
 			return fmt.Errorf("field %s is not settable", field.Name)
+		}
+
+		if IsTextParameter(field) {
+			if err := SetTextParameter(field, fieldValue, rawValue); err != nil {
+				return fmt.Errorf("parameter %q: %w", paramName, err)
+			}
+
+			return nil
+		}
+
+		if field.Type == assetType || field.Type.Implements(universeType) {
+			if err := eng.applyAssetParam(field, fieldValue, rawValue); err != nil {
+				return fmt.Errorf("parameter %q: %w", paramName, err)
+			}
+
+			return nil
+		}
+
+		rawValue, err := NormalizeParameterValue(field, rawValue)
+		if err != nil {
+			return fmt.Errorf("parameter %q: %w", paramName, err)
 		}
 
 		switch field.Type {
@@ -262,8 +282,7 @@ func applyParamValue(target Strategy, paramName string, rawValue string) error {
 
 				fieldValue.SetBool(parsed)
 			default:
-				// Skip types handled by hydrateFields later (asset.Asset, universe.Universe).
-				return nil
+				return fmt.Errorf("field %s has unsupported type %s", field.Name, field.Type)
 			}
 		}
 
@@ -271,4 +290,41 @@ func applyParamValue(target Strategy, paramName string, rawValue string) error {
 	}
 
 	return fmt.Errorf("no field matching param %q on %s", paramName, targetType.Name())
+}
+
+// applyAssetParam sets an asset.Asset or universe.Universe field from
+// comma-separated tickers. An empty value leaves the field unchanged.
+func (eng *Engine) applyAssetParam(field reflect.StructField, fieldValue reflect.Value, rawValue string) error {
+	var assets []asset.Asset
+
+	for _, ticker := range strings.Split(rawValue, ",") {
+		ticker = strings.ToUpper(strings.TrimSpace(ticker))
+		if ticker == "" {
+			continue
+		}
+
+		resolved, err := eng.lookupAsset(ticker)
+		if err != nil {
+			return err
+		}
+
+		assets = append(assets, resolved)
+	}
+
+	if len(assets) == 0 {
+		return nil
+	}
+
+	if field.Type != assetType {
+		fieldValue.Set(reflect.ValueOf(eng.Universe(assets...)))
+		return nil
+	}
+
+	if len(assets) > 1 {
+		return fmt.Errorf("expected a single ticker, got %q", rawValue)
+	}
+
+	fieldValue.Set(reflect.ValueOf(assets[0]))
+
+	return nil
 }

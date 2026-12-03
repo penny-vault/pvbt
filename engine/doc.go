@@ -212,12 +212,17 @@
 // Strategy parameters are defined as exported struct fields with struct tags.
 // The engine populates them via reflection before calling Setup.
 //
-// Four tags control how a field is exposed:
+// These tags control how a field is exposed:
 //
 //   - pvbt: CLI flag name. Defaults to the lowercase field name if omitted.
 //   - desc: Description for help text.
 //   - default: Default value, parsed from a string representation.
 //   - suggest: Named presets, pipe-delimited as name=value pairs.
+//   - choices: Allowed values, pipe-delimited (e.g. choices:"Weekly|Monthly").
+//     A string field takes one of them; a []string field takes any number,
+//     separated by commas. Any other value is an error.
+//   - min, max: Limits of an int or float64 field (e.g. min:"0" max:"9").
+//     Values outside them are an error.
 //
 // Supported field types:
 //
@@ -229,6 +234,14 @@
 //   - [asset.Asset]: ticker symbol (e.g. default:"SPY"), resolved via Engine.Asset
 //   - [universe.Universe]: comma-separated tickers (e.g. default:"VOO,SCZ"),
 //     resolved and wrapped in a StaticUniverse via Engine.Universe
+//   - [portfolio.WeightedAssetList]: assets with weights (e.g. default:"SPY:0.6,IEF:0.4")
+//   - any type implementing [encoding.TextMarshaler] and
+//     [encoding.TextUnmarshaler], which parses its own text form
+//
+// A type that parses its own text and also holds tickers implements
+// [AssetResolver]. UnmarshalText checks the syntax without an engine; the
+// engine then calls ResolveAssets with Engine.Asset before Setup. These types
+// cannot be swept with min:max:step ranges.
 //
 // Hydration runs before Setup. The engine reflects over the strategy struct
 // and processes each exported field with a default tag. If the field is

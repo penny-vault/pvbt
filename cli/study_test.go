@@ -135,7 +135,7 @@ var _ = Describe("strategyFactoryWithFlags", func() {
 			"flag values must propagate to every instance, not just the first")
 	})
 
-	It("propagates universe.Universe flag values that collectFixedParams cannot", func() {
+	It("propagates universe.Universe flag values", func() {
 		strategy := &universeStrategy{}
 		cmd := newStressTestCmd(strategy)
 

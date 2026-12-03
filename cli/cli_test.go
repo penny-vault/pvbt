@@ -66,7 +66,9 @@ func buildTestCmd(strategy engine.Strategy, runBody func()) (*cobra.Command, *co
 			if err := applyPreset(cmd, strategy); err != nil {
 				return err
 			}
-			applyStrategyFlags(cmd, strategy)
+			if _, err := applyStrategyFlags(cmd, strategy); err != nil {
+				return err
+			}
 			if runBody != nil {
 				runBody()
 			}
@@ -156,7 +158,8 @@ var _ = Describe("applyStrategyFlags", func() {
 
 		Expect(cmd.Flags().Set("lookback", "0")).To(Succeed())
 
-		applied := applyStrategyFlags(cmd, strategy)
+		applied, err := applyStrategyFlags(cmd, strategy)
+		Expect(err).NotTo(HaveOccurred())
 
 		// testStrategy has lookback (int) and threshold (float64).
 		// Both have flags, both get set on every call (one to user value,
@@ -263,8 +266,8 @@ var _ = Describe("applyStrategyFlags with universe fields", func() {
 		backtestCmd := &cobra.Command{
 			Use: "backtest",
 			RunE: func(cmd *cobra.Command, args []string) error {
-				applyStrategyFlags(cmd, strategy)
-				return nil
+				_, err := applyStrategyFlags(cmd, strategy)
+				return err
 			},
 		}
 
@@ -435,7 +438,8 @@ var _ = Describe("applyStrategyFlags with testonly fields", func() {
 		// field, leaving it at its zero value.
 		cmd.Flags().Int("seed", 999, "")
 
-		applyStrategyFlags(cmd, strategy)
+		_, err := applyStrategyFlags(cmd, strategy)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(strategy.Seed).To(Equal(0))
 	})
 })
@@ -452,7 +456,8 @@ var _ = Describe("collectParamSweeps with testonly fields", func() {
 		// would be picked up as a parameter sweep.
 		cmd.Flags().String("seed", "1:5:1", "")
 
-		sweeps := collectParamSweeps(cmd, strategy)
+		sweeps, err := collectParamSweeps(cmd, strategy)
+		Expect(err).NotTo(HaveOccurred())
 		for _, sweep := range sweeps {
 			Expect(sweep.Field()).NotTo(Equal("seed"))
 		}
@@ -515,8 +520,10 @@ var _ = Describe("collectFixedParams", func() {
 		Expect(cmd.Flags().Set("lookback", "5")).To(Succeed())
 		Expect(cmd.Flags().Set("threshold", "0.1:0.5:0.1")).To(Succeed())
 
-		sweeps := collectParamSweeps(cmd, strategy)
-		fixed := collectFixedParams(cmd, strategy, sweeps)
+		sweeps, err := collectParamSweeps(cmd, strategy)
+		Expect(err).NotTo(HaveOccurred())
+		fixed, err := collectFixedParams(cmd, strategy, sweeps)
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(fixed).To(HaveKeyWithValue("lookback", "5"))
 		Expect(fixed).NotTo(HaveKey("threshold"),
@@ -529,7 +536,8 @@ var _ = Describe("collectFixedParams", func() {
 
 		registerStrategyFlagsForSweep(cmd, strategy)
 
-		fixed := collectFixedParams(cmd, strategy, nil)
+		fixed, err := collectFixedParams(cmd, strategy, nil)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(fixed).To(BeNil(),
 			"defaults should not become fixed params")
 	})
@@ -546,7 +554,8 @@ var _ = Describe("collectFixedParams", func() {
 		cmd.Flags().Int("seed", 0, "")
 		Expect(cmd.Flags().Set("seed", "42")).To(Succeed())
 
-		fixed := collectFixedParams(cmd, strategy, nil)
+		fixed, err := collectFixedParams(cmd, strategy, nil)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(fixed).NotTo(HaveKey("seed"),
 			"test-only fields must never propagate via fixed params")
 	})
@@ -556,7 +565,8 @@ var _ = Describe("strategyParams with testonly fields", func() {
 	It("does not include a test-only field in the backtest metadata map", func() {
 		strategy := &testOnlyFlagStrategy{}
 
-		params := strategyParams(strategy)
+		params, err := strategyParams(strategy)
+		Expect(err).NotTo(HaveOccurred())
 
 		Expect(params).NotTo(HaveKey("seed"))
 		Expect(params).To(HaveKey("lookback"))

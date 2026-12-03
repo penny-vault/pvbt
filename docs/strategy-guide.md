@@ -109,6 +109,8 @@ Exported struct fields become CLI flags automatically. Use struct tags to custom
 | `pvbt` | Flag name | `pvbt:"lookback"` |
 | `desc` | Help text | `desc:"Momentum lookback months"` |
 | `default` | Default value | `default:"6"` |
+| `choices` | Allowed values | `choices:"Weekly\|Monthly"` |
+| `min`, `max` | Limits of a number | `min:"0" max:"9"` |
 
 If `pvbt` is omitted, the flag name is derived from the field name in kebab-case (`RiskOn` becomes `--risk-on`).
 
@@ -122,6 +124,8 @@ Supported field types:
 | `bool` | `--rebalance-quarterly` |
 | `time.Duration` | `--hold-period 720h` |
 | `universe.Universe` | `--risk-on SPY,EFA,EEM` |
+| `portfolio.WeightedAssetList` | `--holdings SPY:0.6,IEF:0.4` |
+| `[]string` with `choices` | `--factors Value,Momentum` |
 
 Universe fields are parsed as comma-separated ticker lists and resolved to static universes.
 

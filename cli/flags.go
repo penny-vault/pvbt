@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
@@ -68,6 +69,20 @@ func registerStrategyFlagsWithOptions(cmd *cobra.Command, strategy engine.Strate
 		fieldValue := val.Field(ii)
 
 		switch {
+		case engine.IsTextParameter(field):
+			def := defaultStr
+
+			if def == "" {
+				current, err := engine.TextParameterString(field, fieldValue)
+				if err != nil {
+					panic(fmt.Sprintf("strategy field %s: formatting current value: %v", field.Name, err))
+				}
+
+				def = current
+			}
+
+			cmd.Flags().String(name, def, desc)
+
 		case field.Type == assetType:
 			cmd.Flags().String(name, defaultStr, desc)
 
@@ -163,7 +178,9 @@ func registerStrategyFlagsWithOptions(cmd *cobra.Command, strategy engine.Strate
 // the caller can hand them to engine.WithUserParams. Marking these
 // fields prevents hydrateFields from later overwriting an explicit
 // zero value (e.g. --sector-cap 0) with the field's struct-tag default.
-func applyStrategyFlags(cmd *cobra.Command, strategy engine.Strategy) []string {
+// It returns an error if a text parameter cannot be parsed or a value is
+// outside the field's choices or limits.
+func applyStrategyFlags(cmd *cobra.Command, strategy engine.Strategy) ([]string, error) {
 	val := reflect.ValueOf(strategy)
 	if val.Kind() == reflect.Pointer {
 		val = val.Elem()
@@ -171,7 +188,7 @@ func applyStrategyFlags(cmd *cobra.Command, strategy engine.Strategy) []string {
 
 	strategyType := val.Type()
 	if strategyType.Kind() != reflect.Struct {
-		return nil
+		return nil, nil
 	}
 
 	var applied []string
@@ -200,7 +217,32 @@ func applyStrategyFlags(cmd *cobra.Command, strategy engine.Strategy) []string {
 
 		set := false
 
+		// Check values that came from the user or a preset. A flag still at
+		// its default has nothing to check, and may have no value at all.
+		value := flag.Value.String()
+		userSet := flag.Changed || value != flag.DefValue
+
+		if userSet {
+			normalized, err := engine.NormalizeParameterValue(field, value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid value for --%s: %w", name, err)
+			}
+
+			value = normalized
+		}
+
 		switch {
+		case engine.IsTextParameter(field):
+			if !userSet && value == "" {
+				continue
+			}
+
+			if err := engine.SetTextParameter(field, fieldValue, value); err != nil {
+				return nil, fmt.Errorf("invalid value for --%s: %w", name, err)
+			}
+
+			set = true
+
 		case field.Type == assetType:
 			raw := strings.TrimSpace(flag.Value.String())
 			if raw == "" {
@@ -241,7 +283,7 @@ func applyStrategyFlags(cmd *cobra.Command, strategy engine.Strategy) []string {
 			}
 
 		case field.Type.Kind() == reflect.String:
-			fieldValue.SetString(flag.Value.String())
+			fieldValue.SetString(value)
 
 			set = true
 
@@ -271,7 +313,7 @@ func applyStrategyFlags(cmd *cobra.Command, strategy engine.Strategy) []string {
 		}
 	}
 
-	return applied
+	return applied, nil
 }
 
 // parseRangeFlag checks whether value contains min:max:step range syntax.
@@ -337,10 +379,9 @@ func strategyFlagFieldNames(cmd *cobra.Command, strategy engine.Strategy) []stri
 // map of name -> string value for every flag the user explicitly set
 // that is *not* part of a sweep. The returned map is intended to be
 // passed as base parameters to a parameter optimizer so non-swept
-// flags propagate to every backtest. Asset and universe fields are
-// excluded because they require engine-side resolution that base
-// params do not perform.
-func collectFixedParams(cmd *cobra.Command, strategy engine.Strategy, sweeps []study.ParamSweep) map[string]string {
+// flags propagate to every backtest. It returns an error for a value the
+// field does not accept, so a bad flag fails before any backtest starts.
+func collectFixedParams(cmd *cobra.Command, strategy engine.Strategy, sweeps []study.ParamSweep) (map[string]string, error) {
 	swept := make(map[string]struct{}, len(sweeps))
 
 	for _, sw := range sweeps {
@@ -356,7 +397,7 @@ func collectFixedParams(cmd *cobra.Command, strategy engine.Strategy, sweeps []s
 
 	strategyType := val.Type()
 	if strategyType.Kind() != reflect.Struct {
-		return nil
+		return nil, nil
 	}
 
 	result := make(map[string]string)
@@ -371,10 +412,6 @@ func collectFixedParams(cmd *cobra.Command, strategy engine.Strategy, sweeps []s
 			continue
 		}
 
-		if field.Type == assetType || field.Type.Implements(universeType) {
-			continue
-		}
-
 		name := engine.ParameterName(field)
 		if _, isSwept := swept[name]; isSwept {
 			continue
@@ -385,20 +422,26 @@ func collectFixedParams(cmd *cobra.Command, strategy engine.Strategy, sweeps []s
 			continue
 		}
 
-		result[name] = fl.Value.String()
+		value, err := engine.NormalizeParameterValue(field, fl.Value.String())
+		if err != nil {
+			return nil, fmt.Errorf("invalid value for --%s: %w", name, err)
+		}
+
+		result[name] = value
 	}
 
 	if len(result) == 0 {
-		return nil
+		return nil, nil
 	}
 
-	return result
+	return result, nil
 }
 
 // collectParamSweeps walks the strategy's exported fields, reads each
 // corresponding flag's string value, and returns the subset that use
-// range syntax (min:max:step).
-func collectParamSweeps(cmd *cobra.Command, strategy engine.Strategy) []study.ParamSweep {
+// range syntax (min:max:step). Text parameters cannot be swept, so a range
+// given for one is an error.
+func collectParamSweeps(cmd *cobra.Command, strategy engine.Strategy) ([]study.ParamSweep, error) {
 	val := reflect.ValueOf(strategy)
 	if val.Kind() == reflect.Pointer {
 		val = val.Elem()
@@ -406,7 +449,7 @@ func collectParamSweeps(cmd *cobra.Command, strategy engine.Strategy) []study.Pa
 
 	strategyType := val.Type()
 	if strategyType.Kind() != reflect.Struct {
-		return nil
+		return nil, nil
 	}
 
 	var sweeps []study.ParamSweep
@@ -428,10 +471,34 @@ func collectParamSweeps(cmd *cobra.Command, strategy engine.Strategy) []study.Pa
 			continue
 		}
 
-		if sweep, ok := parseRangeFlag(name, fl.Value.String()); ok {
-			sweeps = append(sweeps, sweep)
+		// Fields with choices only take the listed values, never a range.
+		if engine.ParameterChoices(field) != nil {
+			continue
 		}
+
+		sweep, ok := parseRangeFlag(name, fl.Value.String())
+		if !ok {
+			continue
+		}
+
+		if engine.IsTextParameter(field) {
+			// The type's own text form may look like a range (e.g. "10:30:00").
+			if _, err := engine.NormalizeParameterValue(field, fl.Value.String()); err == nil {
+				continue
+			}
+
+			return nil, fmt.Errorf("parameter %q cannot be swept: %s does not support min:max:step ranges", name, field.Type)
+		}
+
+		// Searches may sample anywhere in the range, so both ends must be valid.
+		for _, bound := range []string{sweep.Min(), sweep.Max()} {
+			if _, err := engine.NormalizeParameterValue(field, bound); err != nil {
+				return nil, fmt.Errorf("invalid range for --%s: %w", name, err)
+			}
+		}
+
+		sweeps = append(sweeps, sweep)
 	}
 
-	return sweeps
+	return sweeps, nil
 }

@@ -146,7 +146,10 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 		return err
 	}
 
-	appliedFlags := applyStrategyFlags(cmd, strategy)
+	appliedFlags, err := applyStrategyFlags(cmd, strategy)
+	if err != nil {
+		return err
+	}
 
 	cfg, err := loadMiddlewareConfigFromCommand(cmd)
 	if err != nil {
@@ -263,7 +266,11 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 	// Overwriting with the raw --start/--end flags would discard that, leaving
 	// run.end one calendar day past the last day of real data.
 
-	params := strategyParams(strategy)
+	params, err := strategyParams(strategy)
+	if err != nil {
+		return err
+	}
+
 	for k, v := range params {
 		result.SetMetadata(fmt.Sprintf("param_%s", k), fmt.Sprintf("%v", v))
 	}
@@ -285,7 +292,9 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 	return nil
 }
 
-func strategyParams(strategy engine.Strategy) map[string]any {
+// strategyParams returns the strategy's parameter values by name, for the
+// run metadata. Text parameters are returned in their text form.
+func strategyParams(strategy engine.Strategy) (map[string]any, error) {
 	params := make(map[string]any)
 
 	val := reflect.ValueOf(strategy)
@@ -295,7 +304,7 @@ func strategyParams(strategy engine.Strategy) map[string]any {
 
 	strategyType := val.Type()
 	if strategyType.Kind() != reflect.Struct {
-		return params
+		return params, nil
 	}
 
 	for ii := 0; ii < strategyType.NumField(); ii++ {
@@ -313,10 +322,21 @@ func strategyParams(strategy engine.Strategy) map[string]any {
 			name = strings.ToLower(field.Name)
 		}
 
+		if engine.IsTextParameter(field) {
+			text, err := engine.TextParameterString(field, val.Field(ii))
+			if err != nil {
+				return nil, fmt.Errorf("formatting parameter %q: %w", name, err)
+			}
+
+			params[name] = text
+
+			continue
+		}
+
 		params[name] = val.Field(ii).Interface()
 	}
 
-	return params
+	return params, nil
 }
 
 // runEngineBacktest runs the engine, optionally rendering a bubble tea
