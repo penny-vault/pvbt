@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-03
+
 ### Added
 
 - Strategies can trade on one-off days outside their regular schedule with `ScheduleOnce` and `ScheduleOnFirstTrade`, and look up when an asset began trading with `FirstTradeDate`.
@@ -490,7 +492,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotate portfolio decisions with justifications for audit trails.
 - Save and reload complete backtest results between sessions.
 
-[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.13.0...HEAD
+[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/penny-vault/pvbt/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/penny-vault/pvbt/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/penny-vault/pvbt/compare/v0.12.2...v0.12.3
 [0.12.2]: https://github.com/penny-vault/pvbt/compare/v0.12.1...v0.12.2
