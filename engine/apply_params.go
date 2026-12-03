@@ -26,8 +26,8 @@ import (
 // overrides onto the engine's strategy. When preset is non-empty, the
 // strategy must implement Descriptor so that DescribeStrategy can produce the
 // aggregated Suggestions map. Explicit params always take precedence over
-// preset values. After all simple-type fields are set via applyParamValue,
-// hydrateFields is called to resolve asset.Asset and universe.Universe fields.
+// preset values. hydrateFields then applies struct-tag defaults to any field
+// that was not set.
 func ApplyParams(eng *Engine, preset string, params map[string]string) error {
 	merged := make(map[string]string, len(params))
 
@@ -79,15 +79,14 @@ func ApplyParams(eng *Engine, preset string, params map[string]string) error {
 	// preserves an explicit zero (e.g. preset value "0" against a non-zero
 	// struct-tag default) instead of having the default silently win.
 	for paramName, paramValue := range merged {
-		if err := applyParamValue(eng.strategy, paramName, paramValue); err != nil {
+		if err := eng.applyParamValue(eng.strategy, paramName, paramValue); err != nil {
 			return fmt.Errorf("ApplyParams: applying param %q=%q: %w", paramName, paramValue, err)
 		}
 
 		eng.MarkUserParams(paramName)
 	}
 
-	// Resolve asset.Asset and universe.Universe fields, and apply struct-tag
-	// defaults for any field the caller did not explicitly set.
+	// Apply struct-tag defaults for any field the caller did not explicitly set.
 	if err := hydrateFields(eng, eng.strategy); err != nil {
 		return fmt.Errorf("ApplyParams: hydrating fields: %w", err)
 	}

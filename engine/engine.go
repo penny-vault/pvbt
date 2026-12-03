@@ -209,19 +209,33 @@ func (e *Engine) SetBenchmark(a asset.Asset) {
 // Asset looks up an asset by ticker from the pre-loaded registry.
 // Panics if the ticker cannot be resolved.
 func (e *Engine) Asset(ticker string) asset.Asset {
+	resolved, err := e.lookupAsset(ticker)
+	if err != nil {
+		panic(fmt.Sprintf("engine: %v", err))
+	}
+
+	return resolved
+}
+
+// lookupAsset is Asset for tickers supplied by the user, where an unknown
+// ticker is an error rather than a panic.
+func (e *Engine) lookupAsset(ticker string) (asset.Asset, error) {
 	if a, ok := e.assets[ticker]; ok {
-		return a
+		return a, nil
 	}
 
-	if e.assetProvider != nil {
-		a, err := e.assetProvider.LookupAsset(context.Background(), ticker)
-		if err == nil {
-			e.assets[ticker] = a
-			return a
-		}
+	if e.assetProvider == nil {
+		return asset.Asset{}, fmt.Errorf("unknown asset ticker %q", ticker)
 	}
 
-	panic(fmt.Sprintf("engine: unknown asset ticker %q", ticker))
+	resolved, err := e.assetProvider.LookupAsset(context.Background(), ticker)
+	if err != nil {
+		return asset.Asset{}, fmt.Errorf("unknown asset ticker %q: %w", ticker, err)
+	}
+
+	e.assets[ticker] = resolved
+
+	return resolved, nil
 }
 
 // findHolidayProvider returns the first registered provider that implements

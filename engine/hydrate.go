@@ -33,13 +33,53 @@ var (
 	strategyType = reflect.TypeOf((*Strategy)(nil)).Elem()
 )
 
+// hydrateTextParameter applies the `default` tag to a text parameter the
+// caller has not set, then resolves any tickers the value holds.
+func hydrateTextParameter(eng *Engine, field reflect.StructField, fieldValue reflect.Value) error {
+	if !fieldValue.CanSet() {
+		return nil
+	}
+
+	defaultVal := field.Tag.Get("default")
+	if defaultVal != "" && fieldValue.IsZero() && !eng.IsUserParam(ParameterName(field)) {
+		if err := SetTextParameter(field, fieldValue, defaultVal); err != nil {
+			return fmt.Errorf("parsing default %q: %w", defaultVal, err)
+		}
+	}
+
+	resolver, ok := fieldValue.Addr().Interface().(AssetResolver)
+	if !ok {
+		return nil
+	}
+
+	var lookupErr error
+
+	err := resolver.ResolveAssets(func(ticker string) asset.Asset {
+		resolved, err := eng.lookupAsset(ticker)
+		if err != nil && lookupErr == nil {
+			lookupErr = err
+		}
+
+		return resolved
+	})
+	if lookupErr != nil {
+		err = lookupErr
+	}
+
+	if err != nil {
+		return fmt.Errorf("resolving assets: %w", err)
+	}
+
+	return nil
+}
+
 // hydrateFields reflects over the target struct and populates exported fields
 // from their `default` tags. Fields whose names appear in eng.userParams
 // (set by ApplyParams or engine.WithUserParams) are skipped entirely so an
 // explicit zero override is preserved. Other non-zero fields are also left
 // alone. asset.Asset fields are resolved via the engine's asset registry.
 // universe.Universe fields are built from comma-separated tickers via
-// e.Universe.
+// e.Universe. Text parameters parse themselves; see IsTextParameter.
 func hydrateFields(eng *Engine, target interface{}) error {
 	val := reflect.ValueOf(target)
 	if val.Kind() == reflect.Pointer {
@@ -63,8 +103,24 @@ func hydrateFields(eng *Engine, target interface{}) error {
 			continue
 		}
 
+		// These panic if the choices, min, or max tag is invalid or excludes
+		// the default.
+		ParameterChoices(field)
+		ParameterRange(field)
+
+		if IsTextParameter(field) {
+			if err := hydrateTextParameter(eng, field, val.Field(ii)); err != nil {
+				return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
+			}
+
+			continue
+		}
+
 		defaultVal := field.Tag.Get("default")
-		if defaultVal == "" {
+		paramName := ParameterName(field)
+
+		// Without a default, only a value the user supplied needs resolving.
+		if defaultVal == "" && !eng.IsUserParam(paramName) {
 			continue
 		}
 
@@ -73,15 +129,18 @@ func hydrateFields(eng *Engine, target interface{}) error {
 			continue
 		}
 
-		paramName := ParameterName(field)
-
 		// For asset.Asset fields that were pre-set (e.g. by CLI flags) with
 		// only a Ticker, re-resolve through the asset registry so downstream
 		// code has the full metadata (CompositeFigi, exchange, etc.).
 		if field.Type == assetType && !fieldValue.IsZero() {
 			existing := fieldValue.Interface().(asset.Asset)
 			if existing.CompositeFigi == "" && existing.Ticker != "" {
-				fieldValue.Set(reflect.ValueOf(eng.Asset(existing.Ticker)))
+				resolved, err := eng.lookupAsset(existing.Ticker)
+				if err != nil {
+					return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
+				}
+
+				fieldValue.Set(reflect.ValueOf(resolved))
 			}
 
 			continue
@@ -91,11 +150,23 @@ func hydrateFields(eng *Engine, target interface{}) error {
 		// with the engine's data source so data fetching works.
 		if field.Type.Implements(universeType) && !fieldValue.IsZero() {
 			existing := fieldValue.Interface().(universe.Universe)
+
+			// User-supplied tickers are always a static universe. Any other
+			// kind was built by the strategy, so leave it alone.
+			if _, isStatic := existing.(*universe.StaticUniverse); defaultVal == "" && !isStatic {
+				continue
+			}
+
 			existingAssets := existing.Assets(time.Time{})
 
 			assets := make([]asset.Asset, len(existingAssets))
-			for j, a := range existingAssets {
-				assets[j] = eng.Asset(a.Ticker)
+			for idx, member := range existingAssets {
+				resolved, err := eng.lookupAsset(member.Ticker)
+				if err != nil {
+					return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
+				}
+
+				assets[idx] = resolved
 			}
 
 			fieldValue.Set(reflect.ValueOf(eng.Universe(assets...)))
@@ -103,8 +174,9 @@ func hydrateFields(eng *Engine, target interface{}) error {
 			continue
 		}
 
-		// Skip non-zero fields (caller may have pre-set them).
-		if !fieldValue.IsZero() {
+		// Skip fields with no default to apply, and non-zero fields (caller
+		// may have pre-set them).
+		if defaultVal == "" || !fieldValue.IsZero() {
 			continue
 		}
 
@@ -112,8 +184,10 @@ func hydrateFields(eng *Engine, target interface{}) error {
 		// is the Go zero (e.g. --sector-cap 0 or a preset that sets it
 		// to zero). Without this check, the "is zero" branch below would
 		// silently overwrite the explicit zero with the struct-tag
-		// default.
-		if eng.IsUserParam(paramName) {
+		// default. An empty asset or universe is not a usable value, so
+		// those still take their default.
+		isAssetField := field.Type == assetType || field.Type.Implements(universeType)
+		if !isAssetField && eng.IsUserParam(paramName) {
 			continue
 		}
 

@@ -75,6 +75,11 @@ func runStressTest(cmd *cobra.Command, strategy engine.Strategy, args []string) 
 		return err
 	}
 
+	// Report invalid flag values before starting any runs.
+	if _, err := applyStrategyFlags(cmd, strategyFactory(strategy)()); err != nil {
+		return err
+	}
+
 	stressStudy := stress.New(scenarios)
 
 	provider, err := data.NewPVDataProvider(nil)
@@ -188,6 +193,8 @@ func strategyFactory(original engine.Strategy) func() engine.Strategy {
 // (including asset.Asset and universe.Universe fields handled by
 // applyStrategyFlags) so each per-run strategy instance starts with
 // the user's chosen configuration rather than struct-zero defaults.
+// The caller must have checked the flags with applyStrategyFlags first;
+// the factory cannot return an error, so it panics on an invalid value.
 func strategyFactoryWithFlags(original engine.Strategy, cmd *cobra.Command) func() engine.Strategy {
 	originalType := reflect.TypeOf(original)
 	if originalType.Kind() == reflect.Pointer {
@@ -196,7 +203,9 @@ func strategyFactoryWithFlags(original engine.Strategy, cmd *cobra.Command) func
 
 	return func() engine.Strategy {
 		instance := reflect.New(originalType).Interface().(engine.Strategy)
-		applyStrategyFlags(cmd, instance)
+		if _, err := applyStrategyFlags(cmd, instance); err != nil {
+			panic(fmt.Sprintf("strategy flags were not validated: %v", err))
+		}
 
 		return instance
 	}
@@ -331,13 +340,20 @@ func runOptimize(cmd *cobra.Command, strategy engine.Strategy) error {
 	}
 
 	// --- parameter sweeps from strategy flags ---
-	sweeps := collectParamSweeps(cmd, strategy)
+	sweeps, err := collectParamSweeps(cmd, strategy)
+	if err != nil {
+		return fmt.Errorf("study optimize: %w", err)
+	}
+
 	if len(sweeps) == 0 {
 		return fmt.Errorf("study optimize: no parameter ranges configured; pass at least one strategy flag using min:max:step syntax (e.g. --lookback 5:30:5)")
 	}
 
 	// Non-swept strategy flags become fixed values applied to every combo.
-	fixedParams := collectFixedParams(cmd, strategy, sweeps)
+	fixedParams, err := collectFixedParams(cmd, strategy, sweeps)
+	if err != nil {
+		return fmt.Errorf("study optimize: %w", err)
+	}
 
 	// --- search strategy ---
 	searchStr, err := cmd.Flags().GetString("search")

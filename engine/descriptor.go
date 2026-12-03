@@ -54,10 +54,13 @@ type StrategyDescription struct {
 
 // ParameterInfo is the JSON-serializable form of a Parameter.
 type ParameterInfo struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Type        string `json:"type"`
-	Default     string `json:"default,omitempty"`
+	Name        string   `json:"name"`
+	Description string   `json:"description,omitempty"`
+	Type        string   `json:"type"`
+	Default     string   `json:"default,omitempty"`
+	Choices     []string `json:"choices,omitempty"`
+	Min         *float64 `json:"min,omitempty"`
+	Max         *float64 `json:"max,omitempty"`
 }
 
 // StrategyInfo is the complete serializable description of a strategy.
@@ -110,6 +113,9 @@ func DescribeStrategy(strategy Strategy) StrategyInfo {
 			Description: param.Description,
 			Type:        param.GoType.String(),
 			Default:     param.Default,
+			Choices:     param.Choices,
+			Min:         param.Min,
+			Max:         param.Max,
 		}
 
 		for sugName, sugVal := range param.Suggestions {

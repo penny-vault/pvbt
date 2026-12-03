@@ -46,7 +46,10 @@ func runLive(cmd *cobra.Command, strategy engine.Strategy) error {
 		return err
 	}
 
-	appliedFlags := applyStrategyFlags(cmd, strategy)
+	appliedFlags, err := applyStrategyFlags(cmd, strategy)
+	if err != nil {
+		return err
+	}
 
 	cfg, err := loadMiddlewareConfigFromCommand(cmd)
 	if err != nil {

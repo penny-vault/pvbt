@@ -101,7 +101,10 @@ func runSnapshot(cmd *cobra.Command, strategy engine.Strategy) error {
 		return err
 	}
 
-	appliedFlags := applyStrategyFlags(cmd, strategy)
+	appliedFlags, err := applyStrategyFlags(cmd, strategy)
+	if err != nil {
+		return err
+	}
 
 	provider, err := data.NewPVDataProvider(nil)
 	if err != nil {

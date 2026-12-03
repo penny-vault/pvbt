@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Strategies can take a list of weighted assets with `portfolio.WeightedAssetList`, limit a parameter to allowed values with the `choices` tag or to a range with the `min` and `max` tags, and define their own parameter types.
+
+### Fixed
+
+- Studies and child strategies apply presets and overrides to asset and universe parameters instead of ignoring them.
+- Universe flags work for parameters that have no default value.
+- Studies and child strategies can set parameters whose names are derived from multi-word field names.
+
 ## [0.12.3] - 2026-12-02
 
 ### Security
