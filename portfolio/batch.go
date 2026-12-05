@@ -411,7 +411,11 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 		// Long positions are sold; short positions are covered (bought back).
 		// Projected holdings (not actual) so positions already sold by
 		// earlier orders in this batch are not sold a second time.
-		for ast, qty := range b.ProjectedHoldings() {
+		// Project holdings once per phase: recomputing them for every member
+		// makes a rebalance quadratic in the number of positions.
+		holdings := b.ProjectedHoldings()
+
+		for ast, qty := range holdings {
 			if _, ok := alloc.Members[ast]; !ok && qty != 0 {
 				if qty > 0 {
 					sells = append(sells, pendingOrder{asset: ast, side: Sell, qty: qty})
@@ -424,7 +428,7 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 		// Sell overweight positions.
 		for ast, weight := range alloc.Members {
 			targetDollars := weight * totalValue
-			currentDollars := b.projectedPositionValue(ast)
+			currentDollars := b.positionValueIn(holdings, ast)
 			diff := targetDollars - currentDollars
 
 			if diff < 0 {
@@ -460,12 +464,13 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 
 		// Recompute value after projected sells/covers to use actual available cash.
 		postSellValue := b.ProjectedValue()
+		postSellHoldings := b.ProjectedHoldings()
 
 		var buys []pendingOrder
 
 		for ast, weight := range alloc.Members {
 			targetDollars := weight * postSellValue
-			currentDollars := b.projectedPositionValue(ast)
+			currentDollars := b.positionValueIn(postSellHoldings, ast)
 			diff := targetDollars - currentDollars
 
 			if diff > 0 {
@@ -484,7 +489,7 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 			totalBuys += buy.amount
 		}
 
-		if budget := b.longBuyBudget(alloc.Members, postSellValue); totalBuys > budget {
+		if budget := b.longBuyBudget(alloc.Members, postSellValue, postSellHoldings); totalBuys > budget {
 			factor := math.Max(budget, 0) / totalBuys
 			for i := range buys {
 				buys[i].amount *= factor
@@ -514,19 +519,19 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 // longBuyBudget returns how much a rebalance may buy: the allocation's target
 // long value less the long value projected after the batch's orders so far,
 // plus what it takes to cover any short in an asset the allocation wants long.
-func (b *Batch) longBuyBudget(members map[asset.Asset]float64, value float64) float64 {
+func (b *Batch) longBuyBudget(members map[asset.Asset]float64, value float64, holdings map[asset.Asset]float64) float64 {
 	target := 0.0
 
 	for ast, weight := range members {
 		if weight > 0 {
 			target += weight * value
-			target += math.Max(-b.projectedPositionValue(ast), 0)
+			target += math.Max(-b.positionValueIn(holdings, ast), 0)
 		}
 	}
 
 	current := 0.0
 
-	for ast, qty := range b.ProjectedHoldings() {
+	for ast, qty := range holdings {
 		if price := b.priceOf(ast); qty > 0 && price > 0 {
 			current += qty * price
 		}
@@ -691,12 +696,18 @@ func (b *Batch) ProjectedWeights() map[asset.Asset]float64 {
 // position is valued from its pending dollar-amount orders, since those orders
 // cannot be expressed as a share count and so do not appear in ProjectedHoldings.
 func (b *Batch) projectedPositionValue(ast asset.Asset) float64 {
+	return b.positionValueIn(b.ProjectedHoldings(), ast)
+}
+
+// positionValueIn is projectedPositionValue against holdings the caller has
+// already projected, so loops over many assets project only once.
+func (b *Batch) positionValueIn(holdings map[asset.Asset]float64, ast asset.Asset) float64 {
 	price := b.priceOf(ast)
 	if price <= 0 {
 		return b.pendingDollarFlow(ast)
 	}
 
-	return b.ProjectedHoldings()[ast] * price
+	return holdings[ast] * price
 }
 
 // projectedCash returns the cash balance after all batch orders execute.
