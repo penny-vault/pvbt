@@ -69,6 +69,16 @@
 // completeness). Use SP500 or Nasdaq100 only when you specifically want to
 // track those indexes.
 //
+// From all active assets: use NewActive with an ActiveAssetProvider, or call
+// eng.ActiveUniverse() from within Setup. Membership is every instrument
+// listed on or before the simulation date and not yet delisted, re-resolved
+// as assets list and delist over the backtest. Unlike USTradable it applies
+// no liquidity or asset-type curation, so it spans the full active set --
+// common stock, ETFs, ADRs, and funds alike. Assets with no listing date are
+// treated as listed from inception and included up to delisting.
+//
+//	u := universe.NewActive(activeAssetProvider)
+//
 // From a primary ticker with historical fallbacks: use eng.SpliceUniverse
 // from Setup to substitute proxy tickers for dates before the primary's
 // listing. This is useful for backtesting strategies on instruments that did

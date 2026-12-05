@@ -280,6 +280,32 @@ func (e *Engine) RatedUniverse(analyst string, filter data.RatingFilter) univers
 	panic(fmt.Sprintf("engine: no provider implements RatingProvider (needed for analyst %q)", analyst))
 }
 
+// ActiveUniverse creates a universe whose membership is every asset active
+// (listed and not yet delisted) on the simulation date. Unlike IndexUniverse,
+// it applies no index or curation filter, so it spans the full set of live
+// instruments and re-resolves as assets list and delist over the backtest. The
+// engine finds an ActiveAssetProvider from its registered providers, creates
+// the universe, and wires it with the engine's data source.
+func (e *Engine) ActiveUniverse() universe.Universe {
+	for _, p := range e.providers {
+		if ap, ok := p.(data.ActiveAssetProvider); ok {
+			u := universe.NewActive(ap)
+			u.SetDataSource(e)
+
+			return u
+		}
+	}
+
+	if ap, ok := e.assetProvider.(data.ActiveAssetProvider); ok {
+		u := universe.NewActive(ap)
+		u.SetDataSource(e)
+
+		return u
+	}
+
+	panic("engine: no provider implements ActiveAssetProvider (needed for the active-assets universe)")
+}
+
 // IndexUniverse creates a universe whose membership is determined by index
 // composition (e.g. S&P 500, Nasdaq 100). The engine finds an IndexProvider
 // from its registered providers, creates the universe, and wires it with the
