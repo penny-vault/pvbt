@@ -18,7 +18,6 @@ package signal
 import (
 	"context"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/penny-vault/pvbt/data"
@@ -80,7 +79,7 @@ func KeltnerChannels(ctx context.Context, assetUniverse universe.Universe, perio
 	emaDF := df.Metrics(metric).Rolling(emaWindow).EMA()
 	centerLine := emaDF.Last().RenameMetric(metric, KeltnerMiddleSignal)
 
-	// Compute ATR inline (same logic as signal.ATR to avoid redundant data fetch).
+	// Compute ATR from the same frame to avoid a second data fetch.
 	assets := df.AssetList()
 	times := df.Times()
 	lastTime := []time.Time{times[len(times)-1]}
@@ -88,31 +87,7 @@ func KeltnerChannels(ctx context.Context, assetUniverse universe.Universe, perio
 	atrCols := make([][]float64, len(assets))
 
 	for ii, aa := range assets {
-		highs := df.Column(aa, data.MetricHigh)
-		lows := df.Column(aa, data.MetricLow)
-		closes := df.Column(aa, data.MetricClose)
-
-		trValues := make([]float64, numRows-1)
-		for jj := 1; jj < numRows; jj++ {
-			highLow := highs[jj] - lows[jj]
-			highPrevClose := math.Abs(highs[jj] - closes[jj-1])
-			lowPrevClose := math.Abs(lows[jj] - closes[jj-1])
-			trValues[jj-1] = math.Max(highLow, math.Max(highPrevClose, lowPrevClose))
-		}
-
-		avgTR := 0.0
-		for kk := range atrPeriod {
-			avgTR += trValues[kk]
-		}
-
-		avgTR /= float64(atrPeriod)
-
-		// Apply Wilder's smoothing for additional rows.
-		for kk := atrPeriod; kk < len(trValues); kk++ {
-			avgTR = (avgTR*float64(atrPeriod-1) + trValues[kk]) / float64(atrPeriod)
-		}
-
-		atrCols[ii] = []float64{avgTR}
+		atrCols[ii] = []float64{wilderATR(df.Column(aa, data.MetricHigh), df.Column(aa, data.MetricLow), df.Column(aa, data.MetricClose), atrPeriod)}
 	}
 
 	atrDF, err := data.NewDataFrame(lastTime, assets, []data.Metric{KeltnerMiddleSignal}, df.Frequency(), atrCols)

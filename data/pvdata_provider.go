@@ -748,6 +748,20 @@ func (p *PVDataProvider) fetchEod(
 				ensureCol(figi, mp.metric)[sec] = *mp.dest
 			}
 		}
+
+		// Adjusted open, high and low scale the raw prices by the same
+		// split and dividend factor that relates close to adj_close.
+		if closeVal == nil || adjClose == nil || *closeVal == 0 {
+			continue
+		}
+
+		factor := *adjClose / *closeVal
+
+		for _, mp := range []eodMapping{{AdjOpen, open}, {AdjHigh, high}, {AdjLow, low}} {
+			if want[mp.metric] && mp.dest != nil {
+				ensureCol(figi, mp.metric)[sec] = *mp.dest * factor
+			}
+		}
 	}
 
 	zerolog.Ctx(ctx).Debug().Int("rows", rowCount).Msg("fetchEod result")
@@ -1335,6 +1349,9 @@ var metricView = map[Metric]string{
 	MetricHigh:  "eod",
 	MetricLow:   "eod",
 	MetricClose: "eod",
+	AdjOpen:     "eod",
+	AdjHigh:     "eod",
+	AdjLow:      "eod",
 	AdjClose:    "eod",
 	Volume:      "eod",
 	Dividend:    "eod",
