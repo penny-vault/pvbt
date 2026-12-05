@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Predicted holdings weights are a share of total equity and include a cash row, so they add up to 100% instead of growing past it when the portfolio holds a short.
 - Reports rendered from a saved backtest show the final portfolio value instead of only the cash balance.
+- The report header names the benchmark the run was measured against, so a `--benchmark` override shows instead of the strategy's default.
+- Reports rendered from a saved backtest show the trade summary (win rate, average win and loss, holding period, profit factor) instead of zeros. Backtest output now saves completed trades, and files from earlier versions still open but have no trade summary.
+- The monthly returns table includes the first month of a run, so the Year column matches the actual return.
 
 ## [0.14.1] - 2026-12-04
 

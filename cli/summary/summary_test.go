@@ -148,6 +148,22 @@ var _ = Describe("Render", func() {
 		}
 	})
 
+	It("names the benchmark the run used, not the strategy's declared default", func() {
+		// A --benchmark override replaces the benchmark asset for every
+		// calculation but leaves the strategy's declared default in the
+		// metadata; the header must show the override.
+		acct := buildTestAccount(dates, equityValues)
+		acct.SetMetadata(portfolio.MetaStrategyBenchmark, "SPY")
+		acct.SetBenchmark(asset.Asset{Ticker: "QQQ", CompositeFigi: "BBG000BSWKH7"})
+
+		var buf bytes.Buffer
+		Expect(summary.Render(acct, &buf)).To(Succeed())
+
+		output := buf.String()
+		Expect(output).To(ContainSubstring("Benchmark: QQQ"))
+		Expect(output).NotTo(ContainSubstring("Benchmark: SPY"))
+	})
+
 	It("omits the prediction section when no prediction is recorded", func() {
 		acct := buildTestAccount(dates, equityValues)
 

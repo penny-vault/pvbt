@@ -25,7 +25,8 @@ import (
 // MonthlyReturns computes month-over-month percentage returns for the given
 // metric. It returns a sorted slice of years and a 2D grid where each row
 // corresponds to a year and each column to a month (Jan=0 .. Dec=11).
-// Months with no data or no prior month use NaN. Returns nil, nil, nil when
+// The first month is measured from the first recorded value. Months with
+// no data use NaN. Returns nil, nil, nil when
 // perfData is nil or empty.
 func (a *Account) MonthlyReturns(metric data.Metric) ([]int, [][]float64, error) {
 	if a.perfData == nil || a.perfData.Len() == 0 {
@@ -44,6 +45,8 @@ func (a *Account) MonthlyReturns(metric data.Metric) ([]int, [][]float64, error)
 		return nil, nil, nil
 	}
 
+	firstValue := a.perfData.Column(portfolioAsset, metric)[0]
+
 	// Build a map of year -> [12]float64 (NaN-initialized).
 	yearRows := make(map[int][]float64)
 
@@ -60,18 +63,19 @@ func (a *Account) MonthlyReturns(metric data.Metric) ([]int, [][]float64, error)
 
 		month := int(timestamp.Month()) - 1 // 0-indexed
 
-		if idx == 0 {
-			// First data point has no prior month.
-			yearRows[year][month] = math.NaN()
-		} else {
-			prev := values[idx-1]
+		// The first month has no prior month-end, so it is measured from
+		// the first recorded value instead; leaving it blank would drop
+		// that month from the grid and from any total compounded over it.
+		prev := firstValue
+		if idx > 0 {
+			prev = values[idx-1]
+		}
 
-			curr := values[idx]
-			if prev != 0 {
-				yearRows[year][month] = (curr - prev) / prev
-			} else {
-				yearRows[year][month] = math.NaN()
-			}
+		curr := values[idx]
+		if prev != 0 && !math.IsNaN(prev) {
+			yearRows[year][month] = (curr - prev) / prev
+		} else {
+			yearRows[year][month] = math.NaN()
 		}
 	}
 
