@@ -354,13 +354,16 @@ type intradayRequest struct {
 
 // buildIntradayQuery composes the SELECT against the resolved intraday
 // table. When timesOfDay is non-empty, the time-of-day predicate pushes
-// down to ClickHouse so only matching rows are returned.
+// down to ClickHouse so only matching rows are returned. Prices and volume
+// are converted to Float64 because pv-data may store them as Decimal, which
+// the ClickHouse driver cannot scan into float64.
 func buildIntradayQuery(table string, req intradayRequest) (string, []any) {
 	args := []any{req.figis, req.start, req.end}
 
 	var sb strings.Builder
 
-	sb.WriteString("SELECT composite_figi, event_date, open, high, low, close, volume FROM ")
+	sb.WriteString("SELECT composite_figi, event_date, toFloat64(open) AS open, toFloat64(high) AS high, " +
+		"toFloat64(low) AS low, toFloat64(close) AS close, toFloat64(volume) AS volume FROM ")
 	sb.WriteString(table)
 	sb.WriteString(" WHERE composite_figi IN ($1) AND event_date >= $2 AND event_date < $3")
 
