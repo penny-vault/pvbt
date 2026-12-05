@@ -473,7 +473,29 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 			}
 		}
 
+		// Sells are rounded down to whole shares, so each can leave a little
+		// more held than its target. Buys sized from the targets alone would
+		// then push long exposure past what the allocation asks for, and a
+		// broker enforcing a leverage cap rejects whichever buy lands last.
+		// Budget the buys to the target long value instead and scale them
+		// down together when they would exceed it.
+		totalBuys := 0.0
 		for _, buy := range buys {
+			totalBuys += buy.amount
+		}
+
+		if budget := b.longBuyBudget(alloc.Members, postSellValue); totalBuys > budget {
+			factor := math.Max(budget, 0) / totalBuys
+			for i := range buys {
+				buys[i].amount *= factor
+			}
+		}
+
+		for _, buy := range buys {
+			if buy.amount <= 0 {
+				continue
+			}
+
 			order := broker.Order{
 				Asset:         buy.asset,
 				Side:          broker.Buy,
@@ -487,6 +509,30 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 	}
 
 	return nil
+}
+
+// longBuyBudget returns how much a rebalance may buy: the allocation's target
+// long value less the long value projected after the batch's orders so far,
+// plus what it takes to cover any short in an asset the allocation wants long.
+func (b *Batch) longBuyBudget(members map[asset.Asset]float64, value float64) float64 {
+	target := 0.0
+
+	for ast, weight := range members {
+		if weight > 0 {
+			target += weight * value
+			target += math.Max(-b.projectedPositionValue(ast), 0)
+		}
+	}
+
+	current := 0.0
+
+	for ast, qty := range b.ProjectedHoldings() {
+		if price := b.priceOf(ast); qty > 0 && price > 0 {
+			current += qty * price
+		}
+	}
+
+	return target - current
 }
 
 // ProjectedHoldings returns what holdings would be if all batch orders
@@ -655,6 +701,9 @@ func (b *Batch) projectedPositionValue(ast asset.Asset) float64 {
 
 // projectedCash returns the cash balance after all batch orders execute.
 // Sell orders (by qty or dollar amount) add cash; buy orders subtract cash.
+// A dollar-amount order moves the value of the whole shares it buys or
+// sells, matching ProjectedHoldings, so projected cash and holdings stay
+// consistent.
 func (b *Batch) projectedCash() float64 {
 	cash := b.portfolio.Cash()
 
@@ -663,9 +712,12 @@ func (b *Batch) projectedCash() float64 {
 
 		var dollarAmount float64
 
-		if order.Amount > 0 {
+		switch {
+		case order.Amount > 0 && price > 0:
+			dollarAmount = math.Floor(order.Amount/price) * price
+		case order.Amount > 0:
 			dollarAmount = order.Amount
-		} else if order.Qty != 0 && price > 0 {
+		case order.Qty != 0 && price > 0:
 			dollarAmount = order.Qty * price
 		}
 

@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reports rendered from a saved backtest show the trade summary (win rate, average win and loss, holding period, profit factor) instead of zeros. Backtest output now saves completed trades, and files from earlier versions still open but have no trade summary.
 - The monthly returns table includes the first month of a run, so the Year column matches the actual return.
 - Backtests apply the leverage cap and short margin check to a whole batch of orders at once. A sell now frees room for a buy later in the same rebalance, so fully invested rebalances under a 1x cap no longer have their buys rejected, and several buys in one batch can no longer each pass alone while together exceeding the cap.
+- Rebalancing to target weights no longer overshoots them. Sells round down to whole shares, so they often leave a little more held than the target; buys are now scaled to fit what the allocation asks for, so a fully invested rebalance under a 1x leverage cap fills instead of having its last buy rejected.
 
 ## [0.14.1] - 2026-12-04
 
