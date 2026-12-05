@@ -189,6 +189,34 @@ var _ = Describe("Render", func() {
 		Expect(output).To(ContainSubstring("100.00%"))
 	})
 
+	It("weights predicted holdings against total equity when the portfolio holds a short", func() {
+		// The account ends at 11,500 of equity. A 9,200 long and a 4,600
+		// short leave 6,900 in cash. Dividing by summed position values
+		// (4,600) instead of equity would report the long at 200%.
+		acct := buildTestAccount(dates, equityValues)
+
+		long := asset.Asset{Ticker: "AAA", CompositeFigi: "BBG000000AAA"}
+		short := asset.Asset{Ticker: "BBB", CompositeFigi: "BBG000000BBB"}
+
+		acct.SetPrediction(&portfolio.Prediction{
+			Date: time.Date(2023, 7, 3, 0, 0, 0, 0, time.UTC),
+			Holdings: []portfolio.PredictedHolding{
+				{Asset: long, Quantity: 100, MarketValue: 9_200},
+				{Asset: short, Quantity: -50, MarketValue: -4_600},
+			},
+		})
+
+		var buf bytes.Buffer
+		Expect(summary.Render(acct, &buf)).To(Succeed())
+
+		output := buf.String()
+		Expect(output).To(ContainSubstring("80.00%"))
+		Expect(output).To(ContainSubstring("-40.00%"))
+		Expect(output).To(ContainSubstring("Cash"))
+		Expect(output).To(ContainSubstring("60.00%"))
+		Expect(output).NotTo(ContainSubstring("200.00%"))
+	})
+
 	It("says no trades are predicted when the prediction is empty", func() {
 		acct := buildTestAccount(dates, equityValues)
 

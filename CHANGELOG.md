@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Strategies can declare an active-assets universe that holds every instrument listed and not yet delisted on the simulation date, re-resolving as assets list and delist over the backtest.
 
+### Fixed
+
+- Predicted holdings weights are a share of total equity and include a cash row, so they add up to 100% instead of growing past it when the portfolio holds a short.
+- Reports rendered from a saved backtest show the final portfolio value instead of only the cash balance.
+
 ## [0.14.1] - 2026-12-04
 
 ### Changed

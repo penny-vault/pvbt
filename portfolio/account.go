@@ -392,19 +392,47 @@ func (a *Account) Cash() float64 {
 }
 
 // Value returns the total portfolio value: cash plus all holdings marked
-// to current prices. If no prices have been set yet, returns cash only.
+// to current prices. An account restored by FromSQLite has holdings but no
+// price DataFrame; it returns the last recorded equity instead, since cash
+// alone leaves out every open position. If no prices have been set and no
+// equity has been recorded, it returns cash only.
 func (a *Account) Value() float64 {
-	total := a.cash
-	if a.prices != nil {
-		for ast, qty := range a.holdings {
-			v := a.prices.Value(ast, data.MetricClose)
-			if !math.IsNaN(v) {
-				total += qty * v
+	if a.prices == nil {
+		if len(a.holdings) > 0 {
+			if equity, ok := a.lastRecordedEquity(); ok {
+				return equity
 			}
+		}
+
+		return a.cash
+	}
+
+	total := a.cash
+	for ast, qty := range a.holdings {
+		v := a.prices.Value(ast, data.MetricClose)
+		if !math.IsNaN(v) {
+			total += qty * v
 		}
 	}
 
 	return total
+}
+
+// lastRecordedEquity returns the most recent non-NaN equity value from the
+// performance data, and false when none has been recorded.
+func (a *Account) lastRecordedEquity() (float64, bool) {
+	if a.perfData == nil {
+		return 0, false
+	}
+
+	col := a.perfData.Column(portfolioAsset, data.PortfolioEquity)
+	for idx := len(col) - 1; idx >= 0; idx-- {
+		if !math.IsNaN(col[idx]) {
+			return col[idx], true
+		}
+	}
+
+	return 0, false
 }
 
 // Position returns the quantity held of a specific asset.

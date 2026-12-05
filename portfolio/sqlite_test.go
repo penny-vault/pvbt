@@ -373,6 +373,52 @@ var _ = Describe("SQLite", func() {
 			Expect(pred.Annotations[1].Value).To(Equal("0.10"))
 		})
 
+		It("reports the last recorded equity as Value after restore", func() {
+			// A restored account has holdings but no price DataFrame, so
+			// marking positions to market is impossible. Value must fall
+			// back to the recorded equity rather than report cash alone,
+			// which would drop every open position (long and short).
+			spy := asset.Asset{Ticker: "SPY", CompositeFigi: "BBG000BHTMY2"}
+			qqq := asset.Asset{Ticker: "QQQ", CompositeFigi: "BBG000BSWKH7"}
+
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			t0 := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+			acct.Record(portfolio.Transaction{
+				Date: t0, Asset: spy, Type: asset.BuyTransaction,
+				Qty: 10, Price: 450, Amount: -4500,
+			})
+			acct.Record(portfolio.Transaction{
+				Date: t0, Asset: qqq, Type: asset.SellTransaction,
+				Qty: 5, Price: 400, Amount: 2000,
+			})
+
+			acct.UpdatePrices(buildDF(t0,
+				[]asset.Asset{spy, qqq},
+				[]float64{450, 400},
+				[]float64{450, 400},
+			))
+
+			t1 := time.Date(2025, 1, 3, 0, 0, 0, 0, time.UTC)
+			acct.UpdatePrices(buildDF(t1,
+				[]asset.Asset{spy, qqq},
+				[]float64{460, 390},
+				[]float64{460, 390},
+			))
+
+			// cash 7,500 + 10*460 - 5*390 = 10,150.
+			Expect(acct.Value()).To(BeNumerically("~", 10_150, 1e-9))
+
+			path := filepath.Join(tmpDir, "value.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(restored.Cash()).To(BeNumerically("~", 7_500, 1e-9))
+			Expect(restored.Value()).To(BeNumerically("~", 10_150, 1e-9))
+		})
+
 		It("restores a nil prediction when none was stored", func() {
 			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
 

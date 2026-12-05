@@ -64,29 +64,61 @@ func buildPrediction(acct portfolio.Portfolio) *prediction {
 		}
 	}
 
-	totalValue := 0.0
+	// Weights are a share of total equity, not of the summed position
+	// values: summing positions leaves out cash and nets shorts against
+	// longs, which inflates every weight once the portfolio holds a short.
+	// The prediction trades at the end-of-run prices, which only exchanges
+	// cash for positions, so the account's final value is the predicted
+	// equity (less any commissions the predicted trades would pay).
+	equity := acct.Value()
+
+	positionValue := 0.0
 
 	for _, holding := range pred.Holdings {
 		if !math.IsNaN(holding.MarketValue) {
-			totalValue += holding.MarketValue
+			positionValue += holding.MarketValue
 		}
 	}
 
-	for _, holding := range pred.Holdings {
-		weight := math.NaN()
-		if totalValue > 0 {
-			weight = holding.MarketValue / totalValue
+	weightOf := func(value float64) float64 {
+		if equity <= 0 || math.IsNaN(equity) {
+			return math.NaN()
 		}
 
+		return value / equity
+	}
+
+	for _, holding := range pred.Holdings {
 		result.holdings = append(result.holdings, predictedHolding{
 			ticker:      holding.Asset.Ticker,
 			shares:      holding.Quantity,
 			marketValue: holding.MarketValue,
-			weight:      weight,
+			weight:      weightOf(holding.MarketValue),
 		})
 	}
 
+	if len(result.holdings) > 0 {
+		cash := equity - positionValue
+		if math.Abs(cash) >= 0.005 {
+			result.holdings = append(result.holdings, predictedHolding{
+				ticker:      "Cash",
+				shares:      math.NaN(),
+				marketValue: cash,
+				weight:      weightOf(cash),
+			})
+		}
+	}
+
 	return result
+}
+
+// fmtShares formats a share count; NaN (the cash row) renders blank.
+func fmtShares(shares float64) string {
+	if math.IsNaN(shares) {
+		return ""
+	}
+
+	return fmt.Sprintf("%.2f", shares)
 }
 
 // renderPrediction writes the predicted trades and resulting holdings for
@@ -156,7 +188,7 @@ func renderPrediction(builder *strings.Builder, pred *prediction) {
 
 	for _, holding := range pred.holdings {
 		line := padRight(valueStyle.Render(holding.ticker), tickerCol) +
-			padLeft(valueStyle.Render(fmt.Sprintf("%.2f", holding.shares)), sharesCol) +
+			padLeft(valueStyle.Render(fmtShares(holding.shares)), sharesCol) +
 			padLeft(fmtCurrency(holding.marketValue), amountCol) +
 			padLeft(fmtPct(holding.weight), weightCol)
 
