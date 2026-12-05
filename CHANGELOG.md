@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-04
+
+### Changed
+
+- Intraday bars load from pv-data whether it stores prices and volume as floating-point numbers or as decimals, so backtests that use minute bars keep working when pv-data moves its intraday table to decimals.
+
 ## [0.14.0] - 2026-12-03
 
 ### Added
@@ -492,7 +498,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotate portfolio decisions with justifications for audit trails.
 - Save and reload complete backtest results between sessions.
 
-[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.14.0...HEAD
+[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/penny-vault/pvbt/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/penny-vault/pvbt/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/penny-vault/pvbt/compare/v0.12.3...v0.13.0
 [0.12.3]: https://github.com/penny-vault/pvbt/compare/v0.12.2...v0.12.3
