@@ -425,6 +425,86 @@ var _ = Describe("SimulatedBroker", func() {
 			Expect(fill.Qty).To(Equal(10.0))
 		})
 
+		Context("with several orders before the account records fills", func() {
+			var (
+				msft      asset.Asset
+				simBroker *engine.SimulatedBroker
+				submit    func(asset.Asset, broker.Side, float64) broker.Fill
+			)
+
+			BeforeEach(func() {
+				msft = asset.Asset{CompositeFigi: "FIGI-MSFT", Ticker: "MSFT"}
+				simBroker = engine.NewSimulatedBroker()
+				simBroker.SetPriceProvider(&mockPriceProvider{
+					prices: map[asset.Asset]float64{aapl: 100.0, msft: 100.0},
+					date:   date,
+				}, date)
+				simBroker.SetMaxLeverage(1.0)
+
+				submit = func(aa asset.Asset, side broker.Side, qty float64) broker.Fill {
+					Expect(simBroker.Submit(context.Background(), broker.Order{
+						Asset: aa, Side: side, Qty: qty, OrderType: broker.Market,
+					})).To(Succeed())
+
+					var fill broker.Fill
+					Eventually(simBroker.Fills()).Should(Receive(&fill))
+
+					return fill
+				}
+			})
+
+			It("lets a sell free room for a later buy in the same batch", func() {
+				// Fully invested at the 1.0 cap: sell AAPL, then buy the
+				// same notional of MSFT before the sell is recorded.
+				simBroker.SetPortfolio(&mockPortfolio{
+					positions:       map[asset.Asset]float64{aapl: 10},
+					equity:          1000,
+					longMarketValue: 1000,
+				})
+
+				Expect(submit(aapl, broker.Sell, 10).Qty).To(Equal(10.0))
+
+				buy := submit(msft, broker.Buy, 10)
+				Expect(buy.Err).NotTo(HaveOccurred())
+				Expect(buy.Qty).To(Equal(10.0))
+			})
+
+			It("counts earlier buys in the same batch against the cap", func() {
+				simBroker.SetPortfolio(&mockPortfolio{
+					positions: map[asset.Asset]float64{},
+					equity:    1000,
+				})
+
+				Expect(submit(aapl, broker.Buy, 6).Qty).To(Equal(6.0))
+
+				// 600 already bought + 600 more = 1.2x, above the cap.
+				second := submit(msft, broker.Buy, 6)
+				Expect(second.Err).To(HaveOccurred())
+				Expect(second.Qty).To(BeZero())
+			})
+
+			It("stops counting fills once the account has recorded them", func() {
+				port := &mockPortfolio{
+					positions: map[asset.Asset]float64{},
+					equity:    1000,
+				}
+				simBroker.SetPortfolio(port)
+
+				Expect(submit(aapl, broker.Buy, 6).Qty).To(Equal(6.0))
+
+				// The account records the fill, then tells the broker.
+				port.positions[aapl] = 6
+				port.longMarketValue = 600
+				simBroker.FillsRecorded()
+
+				// 600 + 400 = 1.0x, at the cap; counting the AAPL fill
+				// twice would reject it.
+				buy := submit(msft, broker.Buy, 4)
+				Expect(buy.Err).NotTo(HaveOccurred())
+				Expect(buy.Qty).To(Equal(4.0))
+			})
+		})
+
 		It("reports a failed fill and produces no error when asset has no price", func() {
 			unknown := asset.Asset{CompositeFigi: "FIGI-UNKNOWN", Ticker: "UNKNOWN"}
 			simBroker := engine.NewSimulatedBroker()

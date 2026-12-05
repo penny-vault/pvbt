@@ -2258,6 +2258,13 @@ type deferredExitInfo struct {
 	batchID int
 }
 
+// fillsRecordedNotifier is implemented by brokers that need to know when
+// the account has drained and recorded every delivered fill, such as the
+// simulated broker, which counts unrecorded fills in its margin checks.
+type fillsRecordedNotifier interface {
+	FillsRecorded()
+}
+
 // drainFillsFromChannel reads all available fills from the broker's
 // fill channel (non-blocking) and records each as a transaction. After
 // draining, it submits deferred bracket exit orders for any entry fills.
@@ -2365,6 +2372,12 @@ func (a *Account) drainFillsFromChannel() {
 	}
 
 phase2:
+	// Every fill delivered so far is now recorded; brokers that track
+	// unrecorded fills for their margin checks can let them go.
+	if notifier, ok := a.broker.(fillsRecordedNotifier); ok {
+		notifier.FillsRecorded()
+	}
+
 	// Phase 2: Submit deferred bracket exit orders.
 	for _, exitInfo := range pendingExits {
 		a.submitBracketExits(exitInfo)
