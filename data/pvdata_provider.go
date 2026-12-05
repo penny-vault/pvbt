@@ -695,7 +695,8 @@ func (p *PVDataProvider) fetchEod(
 		Msg("fetchEod query")
 
 	rows, err := conn.Query(ctx,
-		`SELECT composite_figi, event_date, open, high, low, close, adj_close, volume, dividend, split_factor
+		`SELECT composite_figi, event_date, open::float8, high::float8, low::float8, close::float8,
+		        adj_close::float8, volume, dividend::float8, split_factor::float8
 		 FROM eod
 		 WHERE composite_figi = ANY($1) AND event_date BETWEEN $2::date AND $3::date
 		 ORDER BY event_date`,
