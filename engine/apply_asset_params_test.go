@@ -38,6 +38,24 @@ var _ = Describe("ApplyParams with asset and universe fields", func() {
 		tlt = asset.Asset{CompositeFigi: "FIGI-TLT", Ticker: "TLT"}
 		strategy = &assetParamStrategy{}
 		eng = engine.New(strategy, engine.WithAssetProvider(&mockAssetProvider{assets: []asset.Asset{spy, ief, tlt}}))
+		Expect(engine.LoadAssetRegistryForTest(eng, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))).To(Succeed())
+	})
+
+	Context("before the run date is known", func() {
+		BeforeEach(func() {
+			eng = engine.New(strategy, engine.WithAssetProvider(&mockAssetProvider{assets: []asset.Asset{spy, ief, tlt}}))
+		})
+
+		It("leaves tickers for the run to resolve", func() {
+			Expect(engine.ApplyParams(eng, "", map[string]string{"bench": "ief", "risk-on": "IEF, TLT"})).To(Succeed())
+			Expect(strategy.Bench).To(Equal(asset.Asset{Ticker: "IEF"}))
+			Expect(strategy.RiskOn.Assets(time.Time{})).To(Equal([]asset.Asset{{Ticker: "IEF"}, {Ticker: "TLT"}}))
+		})
+
+		It("still returns an error for an unknown ticker", func() {
+			Expect(engine.ApplyParams(eng, "", map[string]string{"bench": "NOPE"})).
+				To(MatchError(ContainSubstring(`unknown asset ticker "NOPE"`)))
+		})
 	})
 
 	It("applies overrides, with or without a default tag", func() {

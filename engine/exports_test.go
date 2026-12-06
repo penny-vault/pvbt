@@ -96,6 +96,12 @@ func AdjustEndForExpectedEODForTest(eng *Engine, ctx context.Context, end, now t
 // CollectStrategyAssetsForTest exposes collectStrategyAssets.
 var CollectStrategyAssetsForTest func(strategy any, benchmark asset.Asset) []asset.Asset = collectStrategyAssets
 
+// LoadAssetRegistryForTest loads the asset registry and sets the date tickers
+// resolve against, as Backtest does before hydrating the strategy.
+func LoadAssetRegistryForTest(eng *Engine, asOf time.Time) error {
+	return eng.loadAssetRegistry(context.Background(), asOf)
+}
+
 // HydrateFieldsForTest exposes hydrateFields for white-box testing.
 func HydrateFieldsForTest(eng *Engine, target interface{}) error {
 	return hydrateFields(eng, target)

@@ -54,15 +54,6 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 		return nil, fmt.Errorf("engine: assetProvider is required for Backtest")
 	}
 
-	allAssets, err := e.assetProvider.Assets(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("engine: loading asset registry: %w", err)
-	}
-
-	for _, a := range allAssets {
-		e.assets[a.Ticker] = a
-	}
-
 	// 1b. Load market holidays from the first provider that supports it.
 	if hp := e.findHolidayProvider(); hp != nil {
 		if err := data.LoadMarketHolidays(ctx, hp); err != nil {
@@ -72,6 +63,11 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 
 	// The run begins on the first trading day on or after the requested start.
 	start = tradecron.FirstTradingDay(start)
+
+	// Tickers named before the first step resolve against the start date.
+	if err := e.loadAssetRegistry(ctx, start); err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
+	}
 
 	// 1c. Discover child strategies before hydrating parent.
 	e.childrenByName = make(map[string]*childEntry)
@@ -106,19 +102,23 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 		}
 
 		if e.benchmark == (asset.Asset{}) && description.Benchmark != "" {
-			e.benchmark = e.assets[description.Benchmark]
-			if e.benchmark == (asset.Asset{}) {
-				e.benchmark = asset.Asset{Ticker: description.Benchmark}
+			benchmark, err := e.resolveBenchmark(description.Benchmark)
+			if err != nil {
+				return nil, fmt.Errorf("engine: %w", err)
 			}
+
+			e.benchmark = benchmark
 		}
 	}
 
 	// 4c. CLI benchmark override (WithBenchmarkTicker) takes priority.
 	if e.benchmarkTicker != "" {
-		e.benchmark = e.assets[e.benchmarkTicker]
-		if e.benchmark == (asset.Asset{}) {
-			e.benchmark = asset.Asset{Ticker: e.benchmarkTicker}
+		benchmark, err := e.resolveBenchmark(e.benchmarkTicker)
+		if err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
 		}
+
+		e.benchmark = benchmark
 	}
 
 	// 4d. Validate and wire fundamental dimension if set by Setup.

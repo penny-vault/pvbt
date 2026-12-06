@@ -55,7 +55,7 @@ func hydrateTextParameter(eng *Engine, field reflect.StructField, fieldValue ref
 	var lookupErr error
 
 	err := resolver.ResolveAssets(func(ticker string) asset.Asset {
-		resolved, err := eng.lookupAsset(ticker)
+		resolved, err := eng.resolveParamAsset(ticker)
 		if err != nil && lookupErr == nil {
 			lookupErr = err
 		}
@@ -135,7 +135,7 @@ func hydrateFields(eng *Engine, target interface{}) error {
 		if field.Type == assetType && !fieldValue.IsZero() {
 			existing := fieldValue.Interface().(asset.Asset)
 			if existing.CompositeFigi == "" && existing.Ticker != "" {
-				resolved, err := eng.lookupAsset(existing.Ticker)
+				resolved, err := eng.resolveParamAsset(existing.Ticker)
 				if err != nil {
 					return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
 				}
@@ -161,7 +161,7 @@ func hydrateFields(eng *Engine, target interface{}) error {
 
 			assets := make([]asset.Asset, len(existingAssets))
 			for idx, member := range existingAssets {
-				resolved, err := eng.lookupAsset(member.Ticker)
+				resolved, err := eng.resolveParamAsset(member.Ticker)
 				if err != nil {
 					return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
 				}
@@ -193,15 +193,24 @@ func hydrateFields(eng *Engine, target interface{}) error {
 
 		switch {
 		case field.Type == assetType:
-			a := eng.Asset(defaultVal)
-			fieldValue.Set(reflect.ValueOf(a))
+			resolved, err := eng.resolveParamAsset(defaultVal)
+			if err != nil {
+				return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
+			}
+
+			fieldValue.Set(reflect.ValueOf(resolved))
 
 		case field.Type.Implements(universeType):
 			tickers := strings.Split(defaultVal, ",")
 
 			assets := make([]asset.Asset, len(tickers))
-			for j, ticker := range tickers {
-				assets[j] = eng.Asset(strings.TrimSpace(ticker))
+			for tickerIdx, ticker := range tickers {
+				resolved, err := eng.resolveParamAsset(strings.TrimSpace(ticker))
+				if err != nil {
+					return fmt.Errorf("hydrate %s.%s: %w", targetType.Name(), field.Name, err)
+				}
+
+				assets[tickerIdx] = resolved
 			}
 
 			u := eng.Universe(assets...)

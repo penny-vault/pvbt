@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -66,6 +67,7 @@ var _ = Describe("Typed parameters", func() {
 		ief = asset.Asset{CompositeFigi: "FIGI-IEF", Ticker: "IEF"}
 		strategy = &typedParamStrategy{}
 		eng = engine.New(strategy, engine.WithAssetProvider(&mockAssetProvider{assets: []asset.Asset{spy, ief}}))
+		Expect(engine.LoadAssetRegistryForTest(eng, time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC))).To(Succeed())
 	})
 
 	Context("WeightedAssetList", func() {
