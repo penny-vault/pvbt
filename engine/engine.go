@@ -22,6 +22,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/penny-vault/pvbt/asset"
@@ -80,7 +81,15 @@ type Engine struct {
 	account portfolio.PortfolioManager
 
 	// populated during initialization
-	assets                map[string]asset.Asset
+	//
+	// assetsByTicker holds every asset known for a ticker. Tickers are
+	// reused over time, so one ticker can map to several securities;
+	// lookupAsset picks the one listed on the lookup date.
+	assetsByTicker map[string][]asset.Asset
+	// assetDate is the date tickers resolve against before the first
+	// step sets currentDate: the backtest start, or the wall clock in
+	// live mode. Zero until a run begins.
+	assetDate             time.Time
 	cache                 *dataCache
 	intradayFill          *intradayFillCache // per-firing next-minute-bar window cache; keyed by currentTime
 	currentDate           time.Time
@@ -98,8 +107,8 @@ type Engine struct {
 // New creates a new engine for the given strategy.
 func New(strategy Strategy, opts ...Option) *Engine {
 	eng := &Engine{
-		strategy: strategy,
-		assets:   make(map[string]asset.Asset),
+		strategy:       strategy,
+		assetsByTicker: make(map[string][]asset.Asset),
 	}
 	// Lets callers invoke a strategy's Setup directly, outside a run.
 	eng.setupDays = &eng.specialDays
@@ -227,23 +236,165 @@ func (e *Engine) Asset(ticker string) asset.Asset {
 
 // lookupAsset is Asset for tickers supplied by the user, where an unknown
 // ticker is an error rather than a panic.
+//
+// A ticker resolves to the security that held it on the lookup date: the
+// current simulation date once the run is stepping, otherwise the date the
+// run starts from. It is an error if no security, or more than one, held
+// the ticker on that date.
 func (e *Engine) lookupAsset(ticker string) (asset.Asset, error) {
-	if a, ok := e.assets[ticker]; ok {
-		return a, nil
+	date := e.assetResolutionDate()
+	if date.IsZero() {
+		return asset.Asset{}, fmt.Errorf("cannot resolve asset ticker %q before the run date is known", ticker)
+	}
+
+	candidates, err := e.tickerCandidates(ticker)
+	if err != nil {
+		return asset.Asset{}, err
+	}
+
+	return resolveTickerOn(ticker, candidates, date)
+}
+
+// tickerCandidates returns every security known to have used ticker. Tickers
+// missing from the bulk-loaded registry (such as FRED series) fall back to
+// the asset provider's LookupAsset.
+func (e *Engine) tickerCandidates(ticker string) ([]asset.Asset, error) {
+	if candidates, ok := e.assetsByTicker[ticker]; ok {
+		return candidates, nil
 	}
 
 	if e.assetProvider == nil {
-		return asset.Asset{}, fmt.Errorf("unknown asset ticker %q", ticker)
+		return nil, fmt.Errorf("unknown asset ticker %q", ticker)
 	}
 
 	resolved, err := e.assetProvider.LookupAsset(context.Background(), ticker)
 	if err != nil {
-		return asset.Asset{}, fmt.Errorf("unknown asset ticker %q: %w", ticker, err)
+		return nil, fmt.Errorf("unknown asset ticker %q: %w", ticker, err)
 	}
 
-	e.assets[ticker] = resolved
+	candidates := []asset.Asset{resolved}
+	e.assetsByTicker[ticker] = candidates
+
+	return candidates, nil
+}
+
+// resolveParamAsset resolves a ticker named by a strategy parameter. Before a
+// run begins (ApplyParams is called ahead of Backtest) the date is not yet
+// known, so it checks that the ticker exists and returns an asset carrying
+// only the ticker; hydration at the start of the run resolves it against the
+// start date.
+func (e *Engine) resolveParamAsset(ticker string) (asset.Asset, error) {
+	if e.assetResolutionDate().IsZero() {
+		if _, err := e.tickerCandidates(ticker); err != nil {
+			return asset.Asset{}, err
+		}
+
+		return asset.Asset{Ticker: ticker}, nil
+	}
+
+	return e.lookupAsset(ticker)
+}
+
+// assetResolutionDate returns the date tickers resolve against: the current
+// simulation date if the run is stepping, else the run's start date.
+func (e *Engine) assetResolutionDate() time.Time {
+	if !e.currentDate.IsZero() {
+		return e.currentDate
+	}
+
+	return e.assetDate
+}
+
+// loadAssetRegistry bulk-loads every known asset from the asset provider,
+// grouped by ticker, and sets the date tickers resolve against until the
+// first step.
+func (e *Engine) loadAssetRegistry(ctx context.Context, asOf time.Time) error {
+	allAssets, err := e.assetProvider.Assets(ctx)
+	if err != nil {
+		return fmt.Errorf("loading asset registry: %w", err)
+	}
+
+	byTicker := make(map[string][]asset.Asset)
+	for _, item := range allAssets {
+		byTicker[item.Ticker] = append(byTicker[item.Ticker], item)
+	}
+
+	e.assetsByTicker = byTicker
+	e.assetDate = asOf
+
+	return nil
+}
+
+// resolveBenchmark resolves the benchmark ticker the same way as any other
+// ticker the strategy names.
+func (e *Engine) resolveBenchmark(ticker string) (asset.Asset, error) {
+	resolved, err := e.lookupAsset(ticker)
+	if err != nil {
+		return asset.Asset{}, fmt.Errorf("resolving benchmark: %w", err)
+	}
 
 	return resolved, nil
+}
+
+// resolveTickerOn picks the one candidate that was listed on date: listed on
+// or before it and not delisted on or before it, matching the definition the
+// active-assets universe uses. Dates compare as calendar days, each in its own
+// location: simulation dates are already in New York time.
+func resolveTickerOn(ticker string, candidates []asset.Asset, date time.Time) (asset.Asset, error) {
+	day := calendarDay(date)
+
+	var held []asset.Asset
+
+	for _, candidate := range candidates {
+		if !candidate.Listed.IsZero() && calendarDay(candidate.Listed) > day {
+			continue
+		}
+
+		if !candidate.Delisted.IsZero() && calendarDay(candidate.Delisted) <= day {
+			continue
+		}
+
+		held = append(held, candidate)
+	}
+
+	switch len(held) {
+	case 1:
+		return held[0], nil
+	case 0:
+		return asset.Asset{}, fmt.Errorf("no security held ticker %q on %s (known securities: %s)",
+			ticker, date.Format(time.DateOnly), describeCandidates(candidates))
+	default:
+		return asset.Asset{}, fmt.Errorf("more than one security held ticker %q on %s: %s",
+			ticker, date.Format(time.DateOnly), describeCandidates(held))
+	}
+}
+
+// calendarDay returns the year, month and day of t as a sortable integer,
+// using t's own location.
+func calendarDay(t time.Time) int {
+	return t.Year()*10000 + int(t.Month())*100 + t.Day()
+}
+
+// describeCandidates lists each asset's composite FIGI and listing range for
+// error messages.
+func describeCandidates(candidates []asset.Asset) string {
+	parts := make([]string, len(candidates))
+
+	for idx, candidate := range candidates {
+		listed := "unknown"
+		if !candidate.Listed.IsZero() {
+			listed = candidate.Listed.Format(time.DateOnly)
+		}
+
+		delisted := "present"
+		if !candidate.Delisted.IsZero() {
+			delisted = candidate.Delisted.Format(time.DateOnly)
+		}
+
+		parts[idx] = fmt.Sprintf("%s listed %s to %s", candidate.CompositeFigi, listed, delisted)
+	}
+
+	return strings.Join(parts, "; ")
 }
 
 // findHolidayProvider returns the first registered provider that implements

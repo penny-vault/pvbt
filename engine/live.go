@@ -42,13 +42,9 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 		return nil, fmt.Errorf("engine: assetProvider is required for RunLive")
 	}
 
-	allAssets, err := e.assetProvider.Assets(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("engine: loading asset registry: %w", err)
-	}
-
-	for _, a := range allAssets {
-		e.assets[a.Ticker] = a
+	// Tickers named before the first step resolve against today.
+	if err := e.loadAssetRegistry(ctx, time.Now().In(nyc)); err != nil {
+		return nil, fmt.Errorf("engine: %w", err)
 	}
 
 	// 1b. Load market holidays from the first provider that supports it.
@@ -85,19 +81,23 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 		}
 
 		if e.benchmark == (asset.Asset{}) && description.Benchmark != "" {
-			e.benchmark = e.assets[description.Benchmark]
-			if e.benchmark == (asset.Asset{}) {
-				e.benchmark = asset.Asset{Ticker: description.Benchmark}
+			benchmark, err := e.resolveBenchmark(description.Benchmark)
+			if err != nil {
+				return nil, fmt.Errorf("engine: %w", err)
 			}
+
+			e.benchmark = benchmark
 		}
 	}
 
 	// 4c. CLI benchmark override (WithBenchmarkTicker) takes priority.
 	if e.benchmarkTicker != "" {
-		e.benchmark = e.assets[e.benchmarkTicker]
-		if e.benchmark == (asset.Asset{}) {
-			e.benchmark = asset.Asset{Ticker: e.benchmarkTicker}
+		benchmark, err := e.resolveBenchmark(e.benchmarkTicker)
+		if err != nil {
+			return nil, fmt.Errorf("engine: %w", err)
 		}
+
+		e.benchmark = benchmark
 	}
 
 	// 4d. Validate and wire fundamental dimension if set by Setup.

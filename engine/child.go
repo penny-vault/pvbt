@@ -304,7 +304,7 @@ func (eng *Engine) applyAssetParam(field reflect.StructField, fieldValue reflect
 			continue
 		}
 
-		resolved, err := eng.lookupAsset(ticker)
+		resolved, err := eng.resolveParamAsset(ticker)
 		if err != nil {
 			return err
 		}
