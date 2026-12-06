@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-06
+
+### Fixed
+
+- A ticker that pv-data assigns to more than one security over time now resolves to the security that held it on the simulation date, for strategy parameters, `Engine.Asset` lookups and the benchmark alike. Before, such a ticker could land on a different security with no price data, so the strategy failed or never traded. A backtest now stops with an error naming the ticker and its FIGIs when no security, or more than one, held the ticker on that date, and an unknown benchmark ticker is an error instead of being silently accepted.
+
 ## [0.15.0] - 2026-12-06
 
 ### Added
@@ -528,7 +534,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Annotate portfolio decisions with justifications for audit trails.
 - Save and reload complete backtest results between sessions.
 
-[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.14.1...HEAD
+[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.15.1...HEAD
+[0.15.1]: https://github.com/penny-vault/pvbt/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/penny-vault/pvbt/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/penny-vault/pvbt/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/penny-vault/pvbt/compare/v0.13.0...v0.14.0
