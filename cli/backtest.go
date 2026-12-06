@@ -38,7 +38,7 @@ func newBacktestCmd(strategy engine.Strategy) *cobra.Command {
 	cmd.Flags().String("end", now.Format("2006-01-02"), "Backtest end date (YYYY-MM-DD)")
 	cmd.Flags().Float64("cash", 100000, "Initial cash balance")
 	cmd.Flags().String("output", "", "Output file path (default: auto-generated)")
-	cmd.Flags().Bool("no-progress", false, "Disable the interactive progress bar (logs go straight to stderr)")
+	cmd.Flags().Bool("no-progress", false, "Disable progress reporting: the interactive progress bar, or the periodic progress log lines when stderr is not a terminal")
 	cmd.Flags().Bool("json", false, "Output JSON Lines to stdout (for programmatic consumers)")
 
 	registerStrategyFlags(cmd, strategy)
@@ -47,6 +47,7 @@ func newBacktestCmd(strategy engine.Strategy) *cobra.Command {
 	cmd.Flags().String("risk-profile", "", "Risk profile (conservative, moderate, aggressive, none)")
 	cmd.Flags().Bool("tax", false, "Enable tax optimization")
 	registerMarginFlags(cmd)
+	registerCostFlags(cmd)
 
 	return cmd
 }
@@ -193,6 +194,13 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 
 	engineOpts = append(engineOpts, marginOpts...)
 
+	costOpts, err := resolveCostOptions(context.Background(), cmd, provider)
+	if err != nil {
+		return err
+	}
+
+	engineOpts = append(engineOpts, costOpts...)
+
 	if cfg.HasMiddleware() {
 		engineOpts = append(engineOpts, engine.WithMiddlewareConfig(*cfg))
 	}
@@ -245,6 +253,11 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 		engineOpts = append(engineOpts, engine.WithProgressCallback(func(ev engine.ProgressEvent) {
 			reporter.Progress(ev)
 		}))
+	}
+
+	if !noProgress && !jsonMode && !useProgress {
+		progressLog := newProgressLogger(log.Logger, time.Now)
+		engineOpts = append(engineOpts, engine.WithProgressCallback(progressLog.Progress))
 	}
 
 	eng := engine.New(strategy, engineOpts...)

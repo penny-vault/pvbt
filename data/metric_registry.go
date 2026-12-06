@@ -20,6 +20,7 @@ import "sort"
 var metricRegistry = map[string]Metric{
 	// EOD
 	"MetricOpen": MetricOpen, "MetricHigh": MetricHigh, "MetricLow": MetricLow, "MetricClose": MetricClose,
+	"AdjOpen": AdjOpen, "AdjHigh": AdjHigh, "AdjLow": AdjLow,
 	"AdjClose": AdjClose, "Volume": Volume, "Dividend": Dividend, "SplitFactor": SplitFactor,
 	// Live
 	"Price": Price, "Bid": Bid, "Ask": Ask,

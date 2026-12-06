@@ -392,19 +392,47 @@ func (a *Account) Cash() float64 {
 }
 
 // Value returns the total portfolio value: cash plus all holdings marked
-// to current prices. If no prices have been set yet, returns cash only.
+// to current prices. An account restored by FromSQLite has holdings but no
+// price DataFrame; it returns the last recorded equity instead, since cash
+// alone leaves out every open position. If no prices have been set and no
+// equity has been recorded, it returns cash only.
 func (a *Account) Value() float64 {
-	total := a.cash
-	if a.prices != nil {
-		for ast, qty := range a.holdings {
-			v := a.prices.Value(ast, data.MetricClose)
-			if !math.IsNaN(v) {
-				total += qty * v
+	if a.prices == nil {
+		if len(a.holdings) > 0 {
+			if equity, ok := a.lastRecordedEquity(); ok {
+				return equity
 			}
+		}
+
+		return a.cash
+	}
+
+	total := a.cash
+	for ast, qty := range a.holdings {
+		v := a.prices.Value(ast, data.MetricClose)
+		if !math.IsNaN(v) {
+			total += qty * v
 		}
 	}
 
 	return total
+}
+
+// lastRecordedEquity returns the most recent non-NaN equity value from the
+// performance data, and false when none has been recorded.
+func (a *Account) lastRecordedEquity() (float64, bool) {
+	if a.perfData == nil {
+		return 0, false
+	}
+
+	col := a.perfData.Column(portfolioAsset, data.PortfolioEquity)
+	for idx := len(col) - 1; idx >= 0; idx-- {
+		if !math.IsNaN(col[idx]) {
+			return col[idx], true
+		}
+	}
+
+	return 0, false
 }
 
 // Position returns the quantity held of a specific asset.
@@ -1118,6 +1146,7 @@ func (a *Account) SyncTransactions(txns []broker.Transaction) error {
 			Qty:           bt.Qty,
 			Price:         bt.Price,
 			Amount:        bt.Amount,
+			Fees:          bt.Fees,
 			Justification: bt.Justification,
 		})
 	}
@@ -2230,6 +2259,13 @@ type deferredExitInfo struct {
 	batchID int
 }
 
+// fillsRecordedNotifier is implemented by brokers that need to know when
+// the account has drained and recorded every delivered fill, such as the
+// simulated broker, which counts unrecorded fills in its margin checks.
+type fillsRecordedNotifier interface {
+	FillsRecorded()
+}
+
 // drainFillsFromChannel reads all available fills from the broker's
 // fill channel (non-blocking) and records each as a transaction. After
 // draining, it submits deferred bracket exit orders for any entry fills.
@@ -2279,10 +2315,10 @@ func (a *Account) drainFillsFromChannel() {
 			switch order.Side {
 			case broker.Buy:
 				txType = asset.BuyTransaction
-				amount = -(fill.Price * fill.Qty)
+				amount = -(fill.Price*fill.Qty + fill.Fees)
 			case broker.Sell:
 				txType = asset.SellTransaction
-				amount = fill.Price * fill.Qty
+				amount = fill.Price*fill.Qty - fill.Fees
 			}
 
 			a.Record(Transaction{
@@ -2292,6 +2328,7 @@ func (a *Account) drainFillsFromChannel() {
 				Qty:           fill.Qty,
 				Price:         fill.Price,
 				Amount:        amount,
+				Fees:          fill.Fees,
 				Justification: order.Justification,
 				LotSelection:  LotSelection(order.LotSelection),
 				BatchID:       order.BatchID,
@@ -2337,6 +2374,12 @@ func (a *Account) drainFillsFromChannel() {
 	}
 
 phase2:
+	// Every fill delivered so far is now recorded; brokers that track
+	// unrecorded fills for their margin checks can let them go.
+	if notifier, ok := a.broker.(fillsRecordedNotifier); ok {
+		notifier.FillsRecorded()
+	}
+
 	// Phase 2: Submit deferred bracket exit orders.
 	for _, exitInfo := range pendingExits {
 		a.submitBracketExits(exitInfo)

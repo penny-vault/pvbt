@@ -266,6 +266,66 @@ var _ = Describe("SQLite", func() {
 			Expect(txns[2].Justification).To(BeEmpty())
 		})
 
+		It("round-trips transaction fees", func() {
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			acct.Record(portfolio.Transaction{
+				Date:   time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC),
+				Asset:  asset.Asset{CompositeFigi: "SPY001", Ticker: "SPY"},
+				Type:   asset.SellTransaction,
+				Qty:    5,
+				Price:  510,
+				Amount: 2549.96,
+				Fees:   0.04,
+			})
+
+			path := filepath.Join(tmpDir, "fees.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			txns := restored.Transactions()
+			Expect(txns).To(HaveLen(2))
+			Expect(txns[0].Fees).To(Equal(0.0))
+			Expect(txns[1].Fees).To(Equal(0.04))
+			Expect(txns[1].Amount).To(Equal(2549.96))
+		})
+
+		It("reads a schema version 8 file, which has no fees column", func() {
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			acct.Record(portfolio.Transaction{
+				Date:   time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC),
+				Asset:  asset.Asset{CompositeFigi: "SPY001", Ticker: "SPY"},
+				Type:   asset.BuyTransaction,
+				Qty:    5,
+				Price:  510,
+				Amount: -2550,
+			})
+
+			path := filepath.Join(tmpDir, "v8.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			db, err := sql.Open("sqlite", path)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`ALTER TABLE transactions DROP COLUMN fees`)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`ALTER TABLE predicted_transactions DROP COLUMN fees`)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`UPDATE metadata SET value = '8' WHERE key = 'schema_version'`)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.Close()).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			txns := restored.Transactions()
+			Expect(txns).To(HaveLen(2))
+			Expect(txns[1].Fees).To(Equal(0.0))
+			Expect(txns[1].Amount).To(Equal(-2550.0))
+		})
+
 		It("round-trips perfData frequency", func() {
 			spy := asset.Asset{Ticker: "SPY", CompositeFigi: "BBG000BHTMY2"}
 
@@ -371,6 +431,150 @@ var _ = Describe("SQLite", func() {
 			Expect(pred.Annotations[0].Value).To(Equal("0.42"))
 			Expect(pred.Annotations[1].Key).To(Equal("bond_fraction"))
 			Expect(pred.Annotations[1].Value).To(Equal("0.10"))
+		})
+
+		It("reports the last recorded equity as Value after restore", func() {
+			// A restored account has holdings but no price DataFrame, so
+			// marking positions to market is impossible. Value must fall
+			// back to the recorded equity rather than report cash alone,
+			// which would drop every open position (long and short).
+			spy := asset.Asset{Ticker: "SPY", CompositeFigi: "BBG000BHTMY2"}
+			qqq := asset.Asset{Ticker: "QQQ", CompositeFigi: "BBG000BSWKH7"}
+
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			t0 := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+			acct.Record(portfolio.Transaction{
+				Date: t0, Asset: spy, Type: asset.BuyTransaction,
+				Qty: 10, Price: 450, Amount: -4500,
+			})
+			acct.Record(portfolio.Transaction{
+				Date: t0, Asset: qqq, Type: asset.SellTransaction,
+				Qty: 5, Price: 400, Amount: 2000,
+			})
+
+			acct.UpdatePrices(buildDF(t0,
+				[]asset.Asset{spy, qqq},
+				[]float64{450, 400},
+				[]float64{450, 400},
+			))
+
+			t1 := time.Date(2025, 1, 3, 0, 0, 0, 0, time.UTC)
+			acct.UpdatePrices(buildDF(t1,
+				[]asset.Asset{spy, qqq},
+				[]float64{460, 390},
+				[]float64{460, 390},
+			))
+
+			// cash 7,500 + 10*460 - 5*390 = 10,150.
+			Expect(acct.Value()).To(BeNumerically("~", 10_150, 1e-9))
+
+			path := filepath.Join(tmpDir, "value.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(restored.Cash()).To(BeNumerically("~", 7_500, 1e-9))
+			Expect(restored.Value()).To(BeNumerically("~", 10_150, 1e-9))
+		})
+
+		It("round-trips completed trades so trade metrics survive a restore", func() {
+			spy := asset.Asset{Ticker: "SPY", CompositeFigi: "BBG000BHTMY2"}
+			qqq := asset.Asset{Ticker: "QQQ", CompositeFigi: "BBG000BSWKH7"}
+
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			t0 := time.Date(2025, 1, 2, 10, 0, 0, 0, time.UTC)
+			acct.Record(portfolio.Transaction{
+				Date: t0, Asset: spy, Type: asset.BuyTransaction,
+				Qty: 10, Price: 450, Amount: -4500,
+			})
+			acct.Record(portfolio.Transaction{
+				Date: t0, Asset: qqq, Type: asset.SellTransaction,
+				Qty: 5, Price: 400, Amount: 2000,
+			})
+			acct.UpdatePrices(buildDF(t0,
+				[]asset.Asset{spy, qqq},
+				[]float64{450, 400},
+				[]float64{450, 400},
+			))
+
+			// Close both on the next day at 14:30, so the stored times must
+			// keep the time of day, not just the date.
+			t1 := time.Date(2025, 1, 3, 14, 30, 0, 0, time.UTC)
+			acct.UpdatePrices(buildDF(t1,
+				[]asset.Asset{spy, qqq},
+				[]float64{460, 410},
+				[]float64{460, 410},
+			))
+			acct.Record(portfolio.Transaction{
+				Date: t1, Asset: spy, Type: asset.SellTransaction,
+				Qty: 10, Price: 460, Amount: 4600,
+			})
+			acct.Record(portfolio.Transaction{
+				Date: t1, Asset: qqq, Type: asset.BuyTransaction,
+				Qty: 5, Price: 410, Amount: -2050,
+			})
+
+			original := acct.TradeDetails()
+			Expect(original).To(HaveLen(2))
+
+			originalMetrics, err := acct.TradeMetrics()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(originalMetrics.WinRate).To(BeNumerically("~", 0.5, 1e-9))
+
+			path := filepath.Join(tmpDir, "trades.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			details := restored.TradeDetails()
+			Expect(details).To(HaveLen(2))
+
+			for idx := range original {
+				Expect(details[idx].Asset).To(Equal(original[idx].Asset))
+				Expect(details[idx].EntryDate.Equal(original[idx].EntryDate)).To(BeTrue())
+				Expect(details[idx].ExitDate.Equal(original[idx].ExitDate)).To(BeTrue())
+				Expect(details[idx].EntryPrice).To(Equal(original[idx].EntryPrice))
+				Expect(details[idx].ExitPrice).To(Equal(original[idx].ExitPrice))
+				Expect(details[idx].Qty).To(Equal(original[idx].Qty))
+				Expect(details[idx].PnL).To(Equal(original[idx].PnL))
+				Expect(details[idx].HoldDays).To(Equal(original[idx].HoldDays))
+				Expect(details[idx].MFE).To(Equal(original[idx].MFE))
+				Expect(details[idx].MAE).To(Equal(original[idx].MAE))
+				Expect(details[idx].Direction).To(Equal(original[idx].Direction))
+			}
+
+			restoredMetrics, err := restored.TradeMetrics()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(restoredMetrics.WinRate).To(Equal(originalMetrics.WinRate))
+			Expect(restoredMetrics.AverageWin).To(Equal(originalMetrics.AverageWin))
+			Expect(restoredMetrics.AverageLoss).To(Equal(originalMetrics.AverageLoss))
+			Expect(restoredMetrics.AverageHoldingPeriod).To(Equal(originalMetrics.AverageHoldingPeriod))
+		})
+
+		It("reads a schema version 7 file, which has no saved trades", func() {
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+			acct.SetMetadata("strategy", "legacy")
+
+			path := filepath.Join(tmpDir, "legacy.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			// Turn the file into a version 7 file: no trade_details table.
+			db, err := sql.Open("sqlite", path)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`DROP TABLE trade_details`)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`UPDATE metadata SET value = '7' WHERE key = 'schema_version'`)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.Close()).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(restored.TradeDetails()).To(BeEmpty())
+			Expect(restored.GetMetadata("strategy")).To(Equal("legacy"))
 		})
 
 		It("restores a nil prediction when none was stored", func() {
@@ -495,7 +699,7 @@ var _ = Describe("SQLite", func() {
 
 			var schemaVer string
 			Expect(db.QueryRow(`SELECT value FROM metadata WHERE key='schema_version'`).Scan(&schemaVer)).To(Succeed())
-			Expect(schemaVer).To(Equal("7"))
+			Expect(schemaVer).To(Equal("9"))
 
 			var total int
 			Expect(db.QueryRow(`SELECT COUNT(*) FROM positions_daily`).Scan(&total)).To(Succeed())

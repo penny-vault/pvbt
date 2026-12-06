@@ -665,6 +665,75 @@ var _ = Describe("Batch", func() {
 			Expect(acct.Position(spy)).To(Equal(10.0))
 		})
 
+		It("keeps buys within the target when sells round down to whole shares", func() {
+			// Account: 20 SPY @ 30 = 600, cash 400, total 1000.
+			// Target: 50% SPY, 50% AAPL @ 10.
+			// Selling $100 of SPY rounds down to 3 shares, leaving 17 SPY
+			// (510). Buying the full $500 of AAPL would make long value
+			// 1010, above the 1000 the allocation asks for; the buy must be
+			// trimmed to the 490 that remains.
+			acct := buildPricedAccount(1_000, []asset.Asset{spy, aapl}, []float64{30, 10})
+			acct.Record(portfolio.Transaction{
+				Date: ts, Asset: spy, Type: asset.BuyTransaction,
+				Qty: 20, Price: 30, Amount: -600,
+			})
+
+			batch := portfolio.NewBatch(ts, acct)
+			Expect(batch.RebalanceTo(context.Background(), portfolio.Allocation{
+				Date:    ts,
+				Members: map[asset.Asset]float64{spy: 0.5, aapl: 0.5},
+			})).To(Succeed())
+
+			aaplBuys := ordersForAsset(ordersWithSide(batch.Orders, broker.Buy), aapl)
+			Expect(aaplBuys).To(HaveLen(1))
+			Expect(aaplBuys[0].Amount).To(BeNumerically("~", 490, 1e-9))
+
+			long := 0.0
+			for ast, qty := range batch.ProjectedHoldings() {
+				long += qty * map[asset.Asset]float64{spy: 30, aapl: 10}[ast]
+			}
+
+			Expect(long).To(BeNumerically("<=", 1_000))
+		})
+
+		It("does not trim an allocation that deliberately targets leverage", func() {
+			// Cash 1000, target 75% SPY + 75% AAPL = 1.5x.
+			acct := buildPricedAccount(1_000, []asset.Asset{spy, aapl}, []float64{10, 10})
+
+			batch := portfolio.NewBatch(ts, acct)
+			Expect(batch.RebalanceTo(context.Background(), portfolio.Allocation{
+				Date:    ts,
+				Members: map[asset.Asset]float64{spy: 0.75, aapl: 0.75},
+			})).To(Succeed())
+
+			total := 0.0
+			for _, order := range ordersWithSide(batch.Orders, broker.Buy) {
+				total += order.Amount
+			}
+
+			Expect(total).To(BeNumerically("~", 1_500, 1e-9))
+		})
+
+		It("covers a short in full when the target is long", func() {
+			// Short 10 SPY @ 10 (-100), cash 1100, total 1000.
+			// Target 50% SPY: buy 10 to cover plus 500 long = 600.
+			acct := buildPricedAccount(1_000, []asset.Asset{spy}, []float64{10})
+			acct.Record(portfolio.Transaction{
+				Date: ts, Asset: spy, Type: asset.SellTransaction,
+				Qty: 10, Price: 10, Amount: 100,
+			})
+
+			batch := portfolio.NewBatch(ts, acct)
+			Expect(batch.RebalanceTo(context.Background(), portfolio.Allocation{
+				Date:    ts,
+				Members: map[asset.Asset]float64{spy: 0.5},
+			})).To(Succeed())
+
+			buys := ordersForAsset(ordersWithSide(batch.Orders, broker.Buy), spy)
+			Expect(buys).To(HaveLen(1))
+			Expect(buys[0].Amount).To(BeNumerically("~", 600, 1e-9))
+		})
+
 		It("appends buy orders for underweight positions", func() {
 			// Account: 0 SPY, cash = 10000, total = 10000.
 			// Target: 100% SPY.

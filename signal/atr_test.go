@@ -3,6 +3,7 @@ package signal_test
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -57,6 +58,73 @@ var _ = Describe("ATR", func() {
 		Expect(result.Len()).To(Equal(1))
 		Expect(result.MetricList()).To(Equal([]data.Metric{signal.ATRSignal}))
 		Expect(result.Value(aapl, signal.ATRSignal)).To(BeNumerically("~", 3.25, 1e-10))
+	})
+
+	It("uses adjusted high, low, and close when given AdjClose", func() {
+		// Raw prices halve after a 2:1 split on the third bar; the adjusted
+		// series are the hand-calculated bars above, so the ATR is 3.25 and
+		// the split does not register as a true range.
+		times := make([]time.Time, 5)
+		for ii := range times {
+			times[ii] = now.AddDate(0, 0, ii-4)
+		}
+
+		vals := [][]float64{
+			{24, 22, 13, 14, 12}, {18, 16, 10, 11, 9}, {20, 20, 12, 13, 11},
+			{12, 11, 13, 14, 12}, {9, 8, 10, 11, 9}, {10, 10, 12, 13, 11},
+		}
+		df, err := data.NewDataFrame(times, []asset.Asset{aapl},
+			[]data.Metric{data.MetricHigh, data.MetricLow, data.MetricClose, data.AdjHigh, data.AdjLow, data.AdjClose},
+			data.Daily, vals)
+		Expect(err).NotTo(HaveOccurred())
+
+		ds := &mockDataSource{currentDate: now, fetchResult: df}
+		uu := universe.NewStaticWithSource([]asset.Asset{aapl}, ds)
+
+		adjusted := signal.ATR(ctx, uu, portfolio.Days(4), data.AdjClose)
+		Expect(adjusted.Err()).NotTo(HaveOccurred())
+		Expect(adjusted.Value(aapl, signal.ATRSignal)).To(BeNumerically("~", 3.25, 1e-10))
+
+		raw := signal.ATR(ctx, uu, portfolio.Days(4))
+		Expect(raw.Err()).NotTo(HaveOccurred())
+		Expect(raw.Value(aapl, signal.ATRSignal)).To(BeNumerically(">", 3.25))
+	})
+
+	It("skips a missing bar instead of returning NaN", func() {
+		// Bar 2 is missing. Its true range and bar 3's (which needs bar 2's
+		// close) are skipped, leaving:
+		//   bar1: max(11-8, |11-10|, |8-10|)   = 3
+		//   bar4: max(14-11, |14-13|, |11-13|) = 3
+		//   bar5: max(12-9, |12-14|, |9-14|)   = 5
+		// ATR(3) = (3+3+5)/3
+		nan := math.NaN()
+		times := make([]time.Time, 6)
+		for ii := range times {
+			times[ii] = now.AddDate(0, 0, ii-5)
+		}
+
+		vals := [][]float64{
+			{12, 11, nan, 13, 14, 12},
+			{9, 8, nan, 10, 11, 9},
+			{10, 10, nan, 13, 14, 11},
+		}
+		df, err := data.NewDataFrame(times, []asset.Asset{aapl}, []data.Metric{data.MetricHigh, data.MetricLow, data.MetricClose}, data.Daily, vals)
+		Expect(err).NotTo(HaveOccurred())
+
+		ds := &mockDataSource{currentDate: now, fetchResult: df}
+		uu := universe.NewStaticWithSource([]asset.Asset{aapl}, ds)
+
+		result := signal.ATR(ctx, uu, portfolio.Days(3))
+		Expect(result.Err()).NotTo(HaveOccurred())
+		Expect(result.Value(aapl, signal.ATRSignal)).To(BeNumerically("~", 11.0/3.0, 1e-10))
+	})
+
+	It("rejects a price metric other than MetricClose or AdjClose", func() {
+		ds := &mockDataSource{currentDate: now}
+		uu := universe.NewStaticWithSource([]asset.Asset{aapl}, ds)
+
+		result := signal.ATR(ctx, uu, portfolio.Days(4), data.Volume)
+		Expect(result.Err()).To(HaveOccurred())
 	})
 
 	It("uses |high - prevClose| as TR when gap up dominates", func() {

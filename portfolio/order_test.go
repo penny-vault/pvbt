@@ -113,6 +113,7 @@ func (m *mockBroker) Submit(_ context.Context, order broker.Order) error {
 			Price:    m.defaultFill.Price,
 			Qty:      order.Qty,
 			FilledAt: m.defaultFill.FilledAt,
+			Fees:     m.defaultFill.Fees,
 		}
 		return nil
 	}
@@ -178,6 +179,23 @@ var _ = Describe("Order", func() {
 		Expect(ord.TimeInForce).To(Equal(broker.Day))
 		Expect(acct.Cash()).To(Equal(9_000.0))
 		Expect(acct.Position(testAsset)).To(Equal(10.0))
+	})
+
+	It("records fill fees on the trade and takes them out of cash", func() {
+		mb.defaultFill.Fees = 0.04
+
+		acct.Order(context.Background(), testAsset, portfolio.Buy, 10)
+		acct.Order(context.Background(), testAsset, portfolio.Sell, 10)
+
+		txns := acct.Transactions()
+		buy := txns[len(txns)-2]
+		sell := txns[len(txns)-1]
+
+		Expect(buy.Fees).To(Equal(0.04))
+		Expect(buy.Amount).To(BeNumerically("~", -1_000.04, 1e-9))
+		Expect(sell.Fees).To(Equal(0.04))
+		Expect(sell.Amount).To(BeNumerically("~", 999.96, 1e-9))
+		Expect(acct.Cash()).To(BeNumerically("~", 9_999.92, 1e-9))
 	})
 
 	It("places a limit order", func() {

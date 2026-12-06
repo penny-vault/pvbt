@@ -65,6 +65,8 @@ for _, trade := range result.TradeDetails() {
 
 High MFE with low realized profit means exits are too early. Deep MAE with losses means stops are too loose. See [Trade quality: MFE and MAE](#trade-quality-mfe-and-mae) for interpretation guidance.
 
+Completed trades are saved in the backtest's SQLite output, in the `trade_details` table, so `TradeDetails()` and the trade metrics also work on a portfolio restored with `portfolio.FromSQLite`, as the `report` command does. Files written before schema version 8 have no saved trades, and their trade metrics come back as zero.
+
 ### Comparing strategies
 
 Run multiple strategies over the same period and compare their bundles. Key comparisons:

@@ -163,6 +163,7 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 		// the child's own portfolio so housekeeping (dividends, delist
 		// sells, borrow fees) is generated from the child's holdings.
 		childBroker := NewSimulatedBroker()
+		childBroker.SetRegulatoryFees(e.regulatoryFees)
 		child.broker = childBroker
 		child.account = portfolio.New(
 			portfolio.WithCash(100, start),

@@ -29,6 +29,7 @@ defer eng.Close()
 | `WithDateRangeMode(mode DateRangeMode)` | How to handle insufficient warmup data: `DateRangeModeStrict` (default) errors, `DateRangeModePermissive` adjusts the start date forward. |
 | `WithBenchmarkTicker(ticker string)` | Override the benchmark by ticker. Takes priority over the benchmark declared in `Describe()`. |
 | `WithFillModel(base broker.BaseModel, adjusters ...broker.Adjuster)` | Configure the fill pipeline used by the simulated broker. Ignored when `WithBroker` supplies a non-default broker. |
+| `WithRegulatoryFees(fees broker.RegulatoryFees)` | SEC and FINRA TAF fees the simulated broker charges on every sale. Without it no fees are charged. Ignored when `WithBroker` supplies a non-default broker. |
 | `WithMiddlewareConfig(cfg MiddlewareConfig)` | Attach risk- and tax-management middleware (see `pvbt.toml` / `--risk-profile` / `--tax`). Replaces any strategy-declared middleware. |
 | `WithProgressCallback(fn ProgressCallback)` | Register a callback invoked after each simulation step with a `ProgressEvent` (step index, total steps, current date, measurement count). Must return quickly; runs inside the step loop. |
 

@@ -310,6 +310,43 @@ var _ = Describe("SnapshotProvider", func() {
 		})
 	})
 
+	Describe("ActiveAssets", func() {
+		It("replays the exact recorded membership per date", func() {
+			active := []asset.Asset{
+				{CompositeFigi: "BBG000B9XRY4", Ticker: "AAPL"},
+				{CompositeFigi: "BBG000BLNNH6", Ticker: "SPY"},
+			}
+			nyc, _ := time.LoadLocation("America/New_York")
+			date := time.Date(2024, 1, 2, 16, 0, 0, 0, nyc)
+			other := time.Date(2024, 1, 3, 16, 0, 0, 0, nyc)
+
+			recorder, err := data.NewSnapshotRecorder(dbPath, data.SnapshotRecorderConfig{
+				ActiveAssetProvider: &stubActiveAssetProvider{assets: active},
+				AssetProvider:       &stubAssetProvider{assets: active},
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = recorder.ActiveAssets(ctx, date)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(recorder.Close()).To(Succeed())
+
+			snap, err := data.NewSnapshotProvider(dbPath)
+			Expect(err).NotTo(HaveOccurred())
+			defer snap.Close()
+
+			result, err := snap.ActiveAssets(ctx, date)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).To(HaveLen(2))
+			Expect(result[0].Ticker).To(Equal("AAPL"))
+			Expect(result[1].Ticker).To(Equal("SPY"))
+
+			// A date that was never recorded yields no members.
+			missing, err := snap.ActiveAssets(ctx, other)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(missing).To(BeEmpty())
+		})
+	})
+
 	Describe("round-trip", func() {
 		It("returns data when query dates have different time-of-day than stored dates", func() {
 			// This reproduces the bug: data is recorded with 4pm Eastern timestamps

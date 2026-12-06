@@ -50,9 +50,19 @@ type SimulatedBroker struct {
 	initialMarginRate float64
 	maxLeverage       float64
 	borrowRate        float64
+	regulatoryFees    broker.RegulatoryFees
 	lastPrices        map[asset.Asset]float64
 	fillPipeline      *broker.Pipeline
 	partialRemainders map[string]partialRemainder
+
+	// unrecordedQty and unrecordedPrice hold fills this broker has issued
+	// that the portfolio has not recorded yet (signed quantity and last fill
+	// price per asset). The account drains fills only after it has submitted
+	// a whole batch, so without these the margin checks would see the
+	// portfolio as it was before the batch: a sell would not free room for a
+	// later buy, and several buys would each be checked alone.
+	unrecordedQty   map[asset.Asset]float64
+	unrecordedPrice map[asset.Asset]float64
 }
 
 // NewSimulatedBroker creates a SimulatedBroker with no price provider set.
@@ -64,6 +74,8 @@ func NewSimulatedBroker() *SimulatedBroker {
 		lastPrices:        make(map[asset.Asset]float64),
 		fillPipeline:      broker.NewPipeline(broker.FillAtClose(), nil),
 		partialRemainders: make(map[string]partialRemainder),
+		unrecordedQty:     make(map[asset.Asset]float64),
+		unrecordedPrice:   make(map[asset.Asset]float64),
 	}
 }
 
@@ -86,6 +98,29 @@ func (b *SimulatedBroker) SetInitialMarginRate(rate float64) {
 // SetBorrowRate sets the annualized borrow fee rate for short positions.
 func (b *SimulatedBroker) SetBorrowRate(rate float64) {
 	b.borrowRate = rate
+}
+
+// SetRegulatoryFees sets the SEC and FINRA fees charged on every sell
+// fill. The zero value, the default, charges nothing.
+func (b *SimulatedBroker) SetRegulatoryFees(fees broker.RegulatoryFees) {
+	b.regulatoryFees = fees
+}
+
+// newFill builds the fill report for qty shares of order at price,
+// including the regulatory fees on a sale.
+func (b *SimulatedBroker) newFill(order broker.Order, qty, price float64) broker.Fill {
+	fill := broker.Fill{
+		OrderID:  order.ID,
+		Price:    price,
+		Qty:      qty,
+		FilledAt: b.date,
+	}
+
+	if order.Side == broker.Sell {
+		fill.Fees = b.regulatoryFees.SellFees(order.Asset, qty, price)
+	}
+
+	return fill
 }
 
 // SetMaxLeverage sets the gross-leverage cap (LMV+SMV)/Equity used to
@@ -141,6 +176,44 @@ func (b *SimulatedBroker) deliverFill(fill broker.Fill) {
 			return
 		}
 	}
+}
+
+// noteFill remembers a fill the portfolio has not recorded yet so later
+// margin checks in the same batch account for it.
+func (b *SimulatedBroker) noteFill(order broker.Order, qty, price float64) {
+	if order.Side == broker.Sell {
+		qty = -qty
+	}
+
+	b.unrecordedQty[order.Asset] += qty
+	b.unrecordedPrice[order.Asset] = price
+}
+
+// FillsRecorded tells the broker the account has drained and recorded every
+// fill delivered so far, so they no longer need separate tracking.
+func (b *SimulatedBroker) FillsRecorded() {
+	clear(b.unrecordedQty)
+	clear(b.unrecordedPrice)
+}
+
+// position returns the asset's quantity including unrecorded fills.
+func (b *SimulatedBroker) position(aa asset.Asset) float64 {
+	return b.portfolio.Position(aa) + b.unrecordedQty[aa]
+}
+
+// unrecordedExposure returns how unrecorded fills change long and short
+// market value, valued at their fill prices.
+func (b *SimulatedBroker) unrecordedExposure() (longDelta, shortDelta float64) {
+	for aa, delta := range b.unrecordedQty {
+		before := b.portfolio.Position(aa)
+		after := before + delta
+		price := b.unrecordedPrice[aa]
+
+		longDelta += (math.Max(after, 0) - math.Max(before, 0)) * price
+		shortDelta += (math.Max(-after, 0) - math.Max(-before, 0)) * price
+	}
+
+	return longDelta, shortDelta
 }
 
 // failOrder resolves an order as failed: it emits a fill carrying the reason
@@ -230,7 +303,9 @@ func (b *SimulatedBroker) Submit(ctx context.Context, order broker.Order) error 
 	// Margin checks: initial margin on short-opening sells, and the
 	// gross-leverage cap on any order that increases gross notional.
 	if b.portfolio != nil {
-		currentPos := b.portfolio.Position(order.Asset)
+		currentPos := b.position(order.Asset)
+		longDelta, shortDelta := b.unrecordedExposure()
+		shortMarketValue := b.portfolio.ShortMarketValue() + shortDelta
 
 		signedDelta := result.Quantity
 		if order.Side == broker.Sell {
@@ -244,7 +319,7 @@ func (b *SimulatedBroker) Submit(ctx context.Context, order broker.Order) error 
 		postLong := math.Max(postQty, 0)
 		postShort := math.Max(-postQty, 0)
 
-		newShortValue := b.portfolio.ShortMarketValue() + (postShort-preShort)*result.Price
+		newShortValue := shortMarketValue + (postShort-preShort)*result.Price
 		equity := b.portfolio.Equity()
 
 		if order.Side == broker.Sell && postQty < 0 && newShortValue > 0 {
@@ -266,8 +341,8 @@ func (b *SimulatedBroker) Submit(ctx context.Context, order broker.Order) error 
 		}
 
 		if b.maxLeverage > 0 {
-			preLongValue := b.portfolio.LongMarketValue()
-			preGross := preLongValue + b.portfolio.ShortMarketValue()
+			preLongValue := b.portfolio.LongMarketValue() + longDelta
+			preGross := preLongValue + shortMarketValue
 			newLongValue := preLongValue + (postLong-preLong)*result.Price
 			postGross := newLongValue + newShortValue
 
@@ -295,12 +370,8 @@ func (b *SimulatedBroker) Submit(ctx context.Context, order broker.Order) error 
 		}
 	}
 
-	b.deliverFill(broker.Fill{
-		OrderID:  order.ID,
-		Price:    result.Price,
-		Qty:      result.Quantity,
-		FilledAt: b.date,
-	})
+	b.noteFill(order, result.Quantity, result.Price)
+	b.deliverFill(b.newFill(order, result.Quantity, result.Price))
 
 	// Handle partial fills: queue remainder for next bar.
 	if result.Partial {
@@ -500,12 +571,8 @@ func (b *SimulatedBroker) EvaluatePending() {
 		switch {
 		case stopTriggered:
 			// Stop loss wins (pessimistic) — even if TP also triggered.
-			b.deliverFill(broker.Fill{
-				OrderID:  stopOrder.ID,
-				Price:    stopFillPrice,
-				Qty:      stopOrder.Qty,
-				FilledAt: b.date,
-			})
+			b.noteFill(stopOrder, stopOrder.Qty, stopFillPrice)
+			b.deliverFill(b.newFill(stopOrder, stopOrder.Qty, stopFillPrice))
 
 			delete(b.pending, stopOrder.ID)
 
@@ -516,12 +583,8 @@ func (b *SimulatedBroker) EvaluatePending() {
 			delete(b.groups, groupID)
 
 		case tpTriggered:
-			b.deliverFill(broker.Fill{
-				OrderID:  tpOrder.ID,
-				Price:    tpFillPrice,
-				Qty:      tpOrder.Qty,
-				FilledAt: b.date,
-			})
+			b.noteFill(tpOrder, tpOrder.Qty, tpFillPrice)
+			b.deliverFill(b.newFill(tpOrder, tpOrder.Qty, tpFillPrice))
 
 			delete(b.pending, tpOrder.ID)
 
@@ -581,12 +644,10 @@ func (b *SimulatedBroker) evaluatePartialRemainders() {
 		}
 
 		if result.Quantity > 0 {
-			b.deliverFill(broker.Fill{
-				OrderID:  orderID,
-				Price:    result.Price,
-				Qty:      result.Quantity,
-				FilledAt: b.date,
-			})
+			b.noteFill(pr.order, result.Quantity, result.Price)
+			fill := b.newFill(pr.order, result.Quantity, result.Price)
+			fill.OrderID = orderID
+			b.deliverFill(fill)
 		}
 
 		if !result.Partial {

@@ -149,6 +149,15 @@ func WithFillModel(base broker.BaseModel, adjusters ...broker.Adjuster) Option {
 	}
 }
 
+// WithRegulatoryFees sets the SEC and FINRA fees the SimulatedBroker
+// charges on every sale. Without this option no fees are charged. If
+// WithBroker is used, the fees are silently ignored.
+func WithRegulatoryFees(fees broker.RegulatoryFees) Option {
+	return func(e *Engine) {
+		e.regulatoryFees = fees
+	}
+}
+
 // WithMiddlewareConfig sets the middleware configuration. The engine
 // constructs risk and tax middleware from this config during initialization.
 // When set, config-driven middleware replaces any strategy-declared middleware.

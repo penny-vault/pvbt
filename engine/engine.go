@@ -66,6 +66,7 @@ type Engine struct {
 	marginModel              *portfolio.RegT
 	fillBaseModel            broker.BaseModel
 	fillAdjusters            []broker.Adjuster
+	regulatoryFees           broker.RegulatoryFees
 	middlewareConfig         *MiddlewareConfig
 	fundamentalDimension     string
 	progressCallback         ProgressCallback
@@ -158,6 +159,8 @@ func (e *Engine) createAccount(start time.Time) (portfolio.PortfolioManager, err
 		if e.fillBaseModel != nil {
 			sb.SetFillPipeline(broker.NewPipeline(e.fillBaseModel, e.fillAdjusters))
 		}
+
+		sb.SetRegulatoryFees(e.regulatoryFees)
 
 		e.broker = sb
 	}
@@ -278,6 +281,32 @@ func (e *Engine) RatedUniverse(analyst string, filter data.RatingFilter) univers
 	}
 
 	panic(fmt.Sprintf("engine: no provider implements RatingProvider (needed for analyst %q)", analyst))
+}
+
+// ActiveUniverse creates a universe whose membership is every asset active
+// (listed and not yet delisted) on the simulation date. Unlike IndexUniverse,
+// it applies no index or curation filter, so it spans the full set of live
+// instruments and re-resolves as assets list and delist over the backtest. The
+// engine finds an ActiveAssetProvider from its registered providers, creates
+// the universe, and wires it with the engine's data source.
+func (e *Engine) ActiveUniverse() universe.Universe {
+	for _, p := range e.providers {
+		if ap, ok := p.(data.ActiveAssetProvider); ok {
+			u := universe.NewActive(ap)
+			u.SetDataSource(e)
+
+			return u
+		}
+	}
+
+	if ap, ok := e.assetProvider.(data.ActiveAssetProvider); ok {
+		u := universe.NewActive(ap)
+		u.SetDataSource(e)
+
+		return u
+	}
+
+	panic("engine: no provider implements ActiveAssetProvider (needed for the active-assets universe)")
 }
 
 // IndexUniverse creates a universe whose membership is determined by index
@@ -1362,6 +1391,7 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 
 	// Set up the shadow broker.
 	shadowBroker := NewSimulatedBroker()
+	shadowBroker.SetRegulatoryFees(e.regulatoryFees)
 	clone.SetBroker(shadowBroker)
 
 	// Save original children so we can restore them after the prediction run.
@@ -1376,6 +1406,7 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 		for idx, child := range e.children {
 			clonedAccount := child.account.Clone()
 			clonedBroker := NewSimulatedBroker()
+			clonedBroker.SetRegulatoryFees(e.regulatoryFees)
 			clonedAccount.SetBroker(clonedBroker)
 
 			clonedChildren[idx] = &childEntry{

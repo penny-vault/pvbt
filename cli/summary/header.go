@@ -33,6 +33,13 @@ func buildHeader(acct ReportablePortfolio) header {
 		finalValue:      acct.Value(),
 	}
 
+	// Name the benchmark the run was measured against. The metadata holds
+	// the strategy's declared default, which a --benchmark override replaces
+	// for every calculation but not in the metadata.
+	if bench := acct.Benchmark(); bench.Ticker != "" {
+		hd.benchmark = bench.Ticker
+	}
+
 	if cashStr := acct.GetMetadata(portfolio.MetaRunInitialCash); cashStr != "" {
 		if parsed, parseErr := strconv.ParseFloat(cashStr, 64); parseErr == nil {
 			hd.initialCash = parsed

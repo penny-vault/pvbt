@@ -50,8 +50,14 @@ type Transaction struct {
 
 	// Amount is the total cash impact of the transaction. Positive for
 	// cash inflows (sells, dividends, deposits), negative for cash
-	// outflows (buys, fees, withdrawals).
+	// outflows (buys, fees, withdrawals). For a trade it includes Fees:
+	// a buy is -(Qty x Price + Fees) and a sell is Qty x Price - Fees.
 	Amount float64
+
+	// Fees is the total charged on a trade beyond Qty x Price, such as
+	// commissions and regulatory fees. Zero for non-trade events; a
+	// standalone charge is a FeeTransaction instead.
+	Fees float64
 
 	// Qualified indicates whether a dividend meets the IRS holding
 	// period requirement for preferential tax rates. Only meaningful

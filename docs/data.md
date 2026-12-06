@@ -24,9 +24,9 @@ The `data` package defines well-known metrics:
 | `MetricHigh` | High price |
 | `MetricLow` | Low price |
 | `MetricClose` | Closing price |
-| `AdjOpen` | Split/dividend-adjusted open |
-| `AdjHigh` | Split/dividend-adjusted high |
-| `AdjLow` | Split/dividend-adjusted low |
+| `AdjOpen` | Split/dividend-adjusted open (daily: open x `AdjClose`/`Close`) |
+| `AdjHigh` | Split/dividend-adjusted high (daily: high x `AdjClose`/`Close`) |
+| `AdjLow` | Split/dividend-adjusted low (daily: low x `AdjClose`/`Close`) |
 | `AdjClose` | Split/dividend-adjusted close |
 | `Volume` | Trade volume |
 | `AdjVolume` | Split-adjusted trade volume |

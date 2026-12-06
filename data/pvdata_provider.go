@@ -42,6 +42,7 @@ import (
 var _ BatchProvider = (*PVDataProvider)(nil)
 var _ AssetProvider = (*PVDataProvider)(nil)
 var _ RatingProvider = (*PVDataProvider)(nil)
+var _ ActiveAssetProvider = (*PVDataProvider)(nil)
 var _ IndexProvider = (*PVDataProvider)(nil)
 var _ interface{ Dimension() string } = (*PVDataProvider)(nil)
 var _ FundamentalsByDateKeyProvider = (*PVDataProvider)(nil)
@@ -554,6 +555,44 @@ func (p *PVDataProvider) Close() error {
 	return nil
 }
 
+// FetchRegulatoryFeeRates returns the SEC fee and FINRA TAF rates in
+// effect on date, from the sec_fee_rates and finra_taf_rates tables. It
+// returns an error if either table is missing or has no rate in effect on
+// that date.
+func (p *PVDataProvider) FetchRegulatoryFeeRates(ctx context.Context, date time.Time) (RegulatoryFeeRates, error) {
+	var rates RegulatoryFeeRates
+
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return rates, fmt.Errorf("pvdata: acquire connection for fee rates: %w", err)
+	}
+	defer conn.Release()
+
+	day := date.Format("2006-01-02")
+
+	err = conn.QueryRow(ctx,
+		`SELECT dollars_per_million::float8
+		 FROM sec_fee_rates
+		 WHERE effective_date <= $1::date
+		 ORDER BY effective_date DESC
+		 LIMIT 1`, day).Scan(&rates.SECPerMillion)
+	if err != nil {
+		return rates, fmt.Errorf("pvdata: SEC fee rate in effect on %s: %w", day, err)
+	}
+
+	err = conn.QueryRow(ctx,
+		`SELECT per_share::float8, max_per_trade::float8
+		 FROM finra_taf_rates
+		 WHERE effective_date <= $1::date
+		 ORDER BY effective_date DESC
+		 LIMIT 1`, day).Scan(&rates.TAFPerShare, &rates.TAFMaxPerTrade)
+	if err != nil {
+		return rates, fmt.Errorf("pvdata: FINRA TAF rate in effect on %s: %w", day, err)
+	}
+
+	return rates, nil
+}
+
 // FetchMarketHolidays loads all market holidays from the database.
 func (p *PVDataProvider) FetchMarketHolidays(ctx context.Context) ([]tradecron.MarketHoliday, error) {
 	conn, err := p.pool.Acquire(ctx)
@@ -694,7 +733,8 @@ func (p *PVDataProvider) fetchEod(
 		Msg("fetchEod query")
 
 	rows, err := conn.Query(ctx,
-		`SELECT composite_figi, event_date, open, high, low, close, adj_close, volume, dividend, split_factor
+		`SELECT composite_figi, event_date, open::float8, high::float8, low::float8, close::float8,
+		        adj_close::float8, volume, dividend::float8, split_factor::float8
 		 FROM eod
 		 WHERE composite_figi = ANY($1) AND event_date BETWEEN $2::date AND $3::date
 		 ORDER BY event_date`,
@@ -744,6 +784,20 @@ func (p *PVDataProvider) fetchEod(
 		for _, mp := range mappings {
 			if want[mp.metric] && mp.dest != nil {
 				ensureCol(figi, mp.metric)[sec] = *mp.dest
+			}
+		}
+
+		// Adjusted open, high and low scale the raw prices by the same
+		// split and dividend factor that relates close to adj_close.
+		if closeVal == nil || adjClose == nil || *closeVal == 0 {
+			continue
+		}
+
+		factor := *adjClose / *closeVal
+
+		for _, mp := range []eodMapping{{AdjOpen, open}, {AdjHigh, high}, {AdjLow, low}} {
+			if want[mp.metric] && mp.dest != nil {
+				ensureCol(figi, mp.metric)[sec] = *mp.dest * factor
 			}
 		}
 	}
@@ -1004,6 +1058,45 @@ func (p *PVDataProvider) RatedAssets(ctx context.Context, analyst string, filter
 		aa, scanErr := scanPgxAsset(rows)
 		if scanErr != nil {
 			return nil, fmt.Errorf("pvdata: scan rated asset: %w", scanErr)
+		}
+
+		assets = append(assets, aa)
+	}
+
+	return assets, rows.Err()
+}
+
+// ActiveAssets returns every asset active on asOfDate: listed on or before the
+// date and either never delisted or delisted after it. Assets with no listing
+// date are treated as listed from inception, so they are included on every date
+// up to their delisting. No asset-type filter is applied, so the result
+// includes common stock, ETFs, ADRs, and funds alike.
+func (p *PVDataProvider) ActiveAssets(ctx context.Context, asOfDate time.Time) ([]asset.Asset, error) {
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pvdata: acquire connection: %w", err)
+	}
+	defer conn.Release()
+
+	rows, err := conn.Query(ctx,
+		`SELECT composite_figi, ticker, name, asset_type, primary_exchange,
+		        sector, industry, sic_code, cik, listed, delisted
+		 FROM assets
+		 WHERE (listed IS NULL OR listed <= $1)
+		   AND (delisted IS NULL OR delisted > $1)`,
+		asOfDate,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("pvdata: query active assets: %w", err)
+	}
+	defer rows.Close()
+
+	var assets []asset.Asset
+
+	for rows.Next() {
+		aa, scanErr := scanPgxAsset(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("pvdata: scan active asset: %w", scanErr)
 		}
 
 		assets = append(assets, aa)
@@ -1294,6 +1387,9 @@ var metricView = map[Metric]string{
 	MetricHigh:  "eod",
 	MetricLow:   "eod",
 	MetricClose: "eod",
+	AdjOpen:     "eod",
+	AdjHigh:     "eod",
+	AdjLow:      "eod",
 	AdjClose:    "eod",
 	Volume:      "eod",
 	Dividend:    "eod",

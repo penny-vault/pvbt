@@ -610,6 +610,14 @@ func (s *stubRatingProvider) RatedAssets(ctx context.Context, analyst string, fi
 	return s.assets, nil
 }
 
+type stubActiveAssetProvider struct {
+	assets []asset.Asset
+}
+
+func (s *stubActiveAssetProvider) ActiveAssets(ctx context.Context, t time.Time) ([]asset.Asset, error) {
+	return s.assets, nil
+}
+
 type dimensionedTestProvider struct {
 	*data.TestProvider
 	dimension string

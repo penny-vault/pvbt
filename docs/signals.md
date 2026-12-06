@@ -19,7 +19,7 @@ Signals are plain functions. There is no registration, no interface to implement
 | `MACD` | `(ctx, u, fast, slow, signalPeriod, metrics...)` | MACD line, signal line, and histogram |
 | `BollingerBands` | `(ctx, u, period, numStdDev, metrics...)` | Upper, middle, and lower Bollinger Bands |
 | `Crossover` | `(ctx, u, fastPeriod, slowPeriod, metrics...)` | Fast/slow SMA crossover indicator (+1/--1) |
-| `ATR` | `(ctx, u, period)` | Average True Range (Wilder smoothing) |
+| `ATR` | `(ctx, u, period, [metric])` | Average True Range (Wilder smoothing) |
 | `StochasticFast` | `(ctx, u, period)` | Fast Stochastic Oscillator (%K and %D, 0--100) |
 | `StochasticSlow` | `(ctx, u, period, smoothing)` | Slow Stochastic Oscillator (smoothed %K and %D, 0--100) |
 | `WilliamsR` | `(ctx, u, period)` | Williams %R momentum oscillator (-100 to 0) |
@@ -151,12 +151,14 @@ Computes the Average True Range using Wilder's smoothing method. ATR measures vo
 
 ```go
 df := signal.ATR(ctx, u, portfolio.Days(14))
+adj := signal.ATR(ctx, u, portfolio.Days(14), data.AdjClose) // split- and dividend-adjusted
 ```
 
-**Signature:** `ATR(ctx context.Context, u universe.Universe, period portfolio.Period) *data.DataFrame`
+**Signature:** `ATR(ctx context.Context, u universe.Universe, period portfolio.Period, metrics ...data.Metric) *data.DataFrame`
 
 **Parameters:**
 - `period` — smoothing window (Wilder's method)
+- `metric` (optional) — `data.MetricClose` (default) uses raw high, low and close; `data.AdjClose` uses `AdjHigh`, `AdjLow` and `AdjClose`, so a split inside the window does not show up as one huge true range. Use adjusted prices when comparing ATR with adjusted closes, such as a trailing stop on an adjusted price series.
 
 **Output metric:** `ATRSignal`
 
