@@ -219,6 +219,29 @@ var _ = Describe("SimulatedBroker", func() {
 			Expect(fill.FilledAt).To(Equal(date))
 		})
 
+		It("charges regulatory fees on a sell fill but not on a buy", func() {
+			simBroker := engine.NewSimulatedBroker()
+			simBroker.SetPriceProvider(&mockPriceProvider{
+				prices: map[asset.Asset]float64{aapl: 100.0},
+				date:   date,
+			}, date)
+			simBroker.SetRegulatoryFees(broker.RegulatoryFees{SECPerMillion: 20.60, TAFPerShare: 0.000195, TAFMaxPerTrade: 9.79})
+
+			var fill broker.Fill
+
+			Expect(simBroker.Submit(context.Background(), broker.Order{
+				Asset: aapl, Side: broker.Buy, Qty: 10, OrderType: broker.Market,
+			})).To(Succeed())
+			Eventually(simBroker.Fills()).Should(Receive(&fill))
+			Expect(fill.Fees).To(Equal(0.0))
+
+			Expect(simBroker.Submit(context.Background(), broker.Order{
+				Asset: aapl, Side: broker.Sell, Qty: 10, OrderType: broker.Market,
+			})).To(Succeed())
+			Eventually(simBroker.Fills()).Should(Receive(&fill))
+			Expect(fill.Fees).To(BeNumerically("~", 0.04, 1e-9))
+		})
+
 		It("delivers fills through the Fills channel", func() {
 			simBroker := engine.NewSimulatedBroker()
 			simBroker.SetPriceProvider(&mockPriceProvider{

@@ -1146,6 +1146,7 @@ func (a *Account) SyncTransactions(txns []broker.Transaction) error {
 			Qty:           bt.Qty,
 			Price:         bt.Price,
 			Amount:        bt.Amount,
+			Fees:          bt.Fees,
 			Justification: bt.Justification,
 		})
 	}
@@ -2314,10 +2315,10 @@ func (a *Account) drainFillsFromChannel() {
 			switch order.Side {
 			case broker.Buy:
 				txType = asset.BuyTransaction
-				amount = -(fill.Price * fill.Qty)
+				amount = -(fill.Price*fill.Qty + fill.Fees)
 			case broker.Sell:
 				txType = asset.SellTransaction
-				amount = fill.Price * fill.Qty
+				amount = fill.Price*fill.Qty - fill.Fees
 			}
 
 			a.Record(Transaction{
@@ -2327,6 +2328,7 @@ func (a *Account) drainFillsFromChannel() {
 				Qty:           fill.Qty,
 				Price:         fill.Price,
 				Amount:        amount,
+				Fees:          fill.Fees,
 				Justification: order.Justification,
 				LotSelection:  LotSelection(order.LotSelection),
 				BatchID:       order.BatchID,

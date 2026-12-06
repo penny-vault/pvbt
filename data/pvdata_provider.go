@@ -555,6 +555,44 @@ func (p *PVDataProvider) Close() error {
 	return nil
 }
 
+// FetchRegulatoryFeeRates returns the SEC fee and FINRA TAF rates in
+// effect on date, from the sec_fee_rates and finra_taf_rates tables. It
+// returns an error if either table is missing or has no rate in effect on
+// that date.
+func (p *PVDataProvider) FetchRegulatoryFeeRates(ctx context.Context, date time.Time) (RegulatoryFeeRates, error) {
+	var rates RegulatoryFeeRates
+
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return rates, fmt.Errorf("pvdata: acquire connection for fee rates: %w", err)
+	}
+	defer conn.Release()
+
+	day := date.Format("2006-01-02")
+
+	err = conn.QueryRow(ctx,
+		`SELECT dollars_per_million::float8
+		 FROM sec_fee_rates
+		 WHERE effective_date <= $1::date
+		 ORDER BY effective_date DESC
+		 LIMIT 1`, day).Scan(&rates.SECPerMillion)
+	if err != nil {
+		return rates, fmt.Errorf("pvdata: SEC fee rate in effect on %s: %w", day, err)
+	}
+
+	err = conn.QueryRow(ctx,
+		`SELECT per_share::float8, max_per_trade::float8
+		 FROM finra_taf_rates
+		 WHERE effective_date <= $1::date
+		 ORDER BY effective_date DESC
+		 LIMIT 1`, day).Scan(&rates.TAFPerShare, &rates.TAFMaxPerTrade)
+	if err != nil {
+		return rates, fmt.Errorf("pvdata: FINRA TAF rate in effect on %s: %w", day, err)
+	}
+
+	return rates, nil
+}
+
 // FetchMarketHolidays loads all market holidays from the database.
 func (p *PVDataProvider) FetchMarketHolidays(ctx context.Context) ([]tradecron.MarketHoliday, error) {
 	conn, err := p.pool.Acquire(ctx)

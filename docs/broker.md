@@ -134,8 +134,12 @@ type Fill struct {
     Price    float64
     Qty      float64
     FilledAt time.Time
+    Err      error
+    Fees     float64
 }
 ```
+
+`Fees` is the total charged on the fill beyond `Qty x Price`, such as the regulatory fees on a sale. The account records it in the `Fees` field of the fill's transaction and takes it out of cash.
 
 ## Transaction
 
@@ -150,9 +154,12 @@ type Transaction struct {
     Qty           float64
     Price         float64
     Amount        float64
+    Fees          float64
     Justification string
 }
 ```
+
+`Fees` is the total charged on a trade beyond `Qty x Price`, such as commissions and regulatory fees. `Amount` already includes it: a buy is `-(Qty x Price + Fees)` and a sell is `Qty x Price - Fees`. A standalone charge, such as a borrow fee, is a `Fee` transaction instead.
 
 `Type` uses `asset.TransactionType`, which is shared between the `broker` and `portfolio` packages: Buy, Sell, Dividend, Fee, Deposit, Withdrawal, Split, Interest, Journal.
 
@@ -277,6 +284,31 @@ sim := broker.NewSimulatedBroker(priceProvider,
 ```
 
 The daily fee for each short lot is `(annualized rate / 252) * current market value of the lot`. The same rate applies to all securities; per-symbol borrow rate modeling is not currently supported.
+
+#### Regulatory fees
+
+The simulated broker can charge the SEC Section 31 fee and the FINRA Trading Activity Fee (TAF) on every sale, including short sales. Each is rounded up to the next cent per trade, as brokers charge them, and the TAF is capped per trade. Mutual funds pay neither. The fees go in the sell fill's `Fees`. Set the rates with the engine option:
+
+```go
+engine.WithRegulatoryFees(broker.RegulatoryFees{
+    SECPerMillion:  20.60,    // dollars per $1,000,000 of sale proceeds
+    TAFPerShare:    0.000195, // dollars per share sold
+    TAFMaxPerTrade: 9.79,     // TAF cap per trade
+})
+```
+
+Without the option no fees are charged. `pvbt backtest` charges them by default (`--fee-model fixed`), reading the rates in effect today from the `sec_fee_rates` and `finra_taf_rates` tables in pv-data. It fails if a table is missing or has no current rate. `--fee-model none` turns the fees off.
+
+#### Fill model flags
+
+`pvbt backtest` builds the fill pipeline from these flags. With all of them at their defaults, orders fill at the close with no adjustment.
+
+| Flag | Values | Default |
+|------|--------|---------|
+| `--fill-model` | `close` or `vwap` | `close` |
+| `--slippage` | a percent of price, such as `0.05%`, or dollars per share, such as `0.01` | none |
+| `--spread-bps` | half-spread in basis points, used when the data has no bid and ask | `0` (none) |
+| `--market-impact` | `none`, `large-cap`, `small-cap` or `micro-cap` | `none` |
 
 ### tastytrade
 

@@ -32,7 +32,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = "8"
+const schemaVersion = "9"
+
+// noFeesSchemaVersion is the schema before transactions had a fees column.
+// FromSQLite still reads it, with every transaction's Fees set to zero.
+const noFeesSchemaVersion = "8"
 
 // legacySchemaVersion is the previous schema, still accepted by FromSQLite.
 // It predates the trade_details table, so an account read from it has no
@@ -74,6 +78,7 @@ CREATE TABLE transactions (
     quantity      REAL,
     price         REAL,
     amount        REAL,
+    fees          REAL NOT NULL DEFAULT 0,
     qualified     INTEGER,
     justification TEXT
 );
@@ -140,6 +145,7 @@ CREATE TABLE predicted_transactions (
     quantity      REAL,
     price         REAL,
     amount        REAL,
+    fees          REAL NOT NULL DEFAULT 0,
     justification TEXT
 );
 
@@ -461,7 +467,7 @@ func (a *Account) writeTransactions(tx *sql.Tx) error {
 		return nil
 	}
 
-	stmt, err := tx.Prepare("INSERT INTO transactions (batch_id, date, type, ticker, figi, quantity, price, amount, qualified, justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+	stmt, err := tx.Prepare("INSERT INTO transactions (batch_id, date, type, ticker, figi, quantity, price, amount, fees, qualified, justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
 		return fmt.Errorf("prepare transactions: %w", err)
 	}
@@ -480,7 +486,7 @@ func (a *Account) writeTransactions(tx *sql.Tx) error {
 			txn.BatchID,
 			dateStr, typStr,
 			txn.Asset.Ticker, txn.Asset.CompositeFigi,
-			txn.Qty, txn.Price, txn.Amount,
+			txn.Qty, txn.Price, txn.Amount, txn.Fees,
 			qualified,
 			sql.NullString{String: txn.Justification, Valid: txn.Justification != ""},
 		); err != nil {
@@ -631,7 +637,7 @@ func (a *Account) writePrediction(tx *sql.Tx) error {
 		return fmt.Errorf("insert prediction: %w", err)
 	}
 
-	txnStmt, err := tx.Prepare("INSERT INTO predicted_transactions (date, type, ticker, figi, quantity, price, amount, justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+	txnStmt, err := tx.Prepare("INSERT INTO predicted_transactions (date, type, ticker, figi, quantity, price, amount, fees, justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
 		return fmt.Errorf("prepare predicted_transactions: %w", err)
 	}
@@ -642,7 +648,7 @@ func (a *Account) writePrediction(tx *sql.Tx) error {
 			txn.Date.Format(dateFormat),
 			transactionTypeToString(txn.Type),
 			txn.Asset.Ticker, txn.Asset.CompositeFigi,
-			txn.Qty, txn.Price, txn.Amount,
+			txn.Qty, txn.Price, txn.Amount, txn.Fees,
 			sql.NullString{String: txn.Justification, Valid: txn.Justification != ""},
 		); err != nil {
 			return fmt.Errorf("insert predicted_transaction: %w", err)
@@ -679,7 +685,7 @@ func (a *Account) writePrediction(tx *sql.Tx) error {
 	return nil
 }
 
-func (a *Account) readPrediction(db *sql.DB) error {
+func (a *Account) readPrediction(db *sql.DB, feesColumn string) error {
 	var dateStr string
 
 	err := db.QueryRow("SELECT date FROM prediction").Scan(&dateStr)
@@ -698,7 +704,7 @@ func (a *Account) readPrediction(db *sql.DB) error {
 
 	pred := &Prediction{Date: predictedDate}
 
-	txnRows, err := db.Query("SELECT date, type, ticker, figi, quantity, price, amount, justification FROM predicted_transactions ORDER BY rowid")
+	txnRows, err := db.Query("SELECT date, type, ticker, figi, quantity, price, amount, " + feesColumn + ", justification FROM predicted_transactions ORDER BY rowid")
 	if err != nil {
 		return fmt.Errorf("query predicted_transactions: %w", err)
 	}
@@ -709,10 +715,11 @@ func (a *Account) readPrediction(db *sql.DB) error {
 			txnDateStr, typStr string
 			ticker, figi       sql.NullString
 			qty, price, amount sql.NullFloat64
+			fees               float64
 			justification      sql.NullString
 		)
 
-		if err := txnRows.Scan(&txnDateStr, &typStr, &ticker, &figi, &qty, &price, &amount, &justification); err != nil {
+		if err := txnRows.Scan(&txnDateStr, &typStr, &ticker, &figi, &qty, &price, &amount, &fees, &justification); err != nil {
 			return fmt.Errorf("scan predicted_transaction: %w", err)
 		}
 
@@ -732,6 +739,7 @@ func (a *Account) readPrediction(db *sql.DB) error {
 			Qty:           qty.Float64,
 			Price:         price.Float64,
 			Amount:        amount.Float64,
+			Fees:          fees,
 			Justification: justification.String,
 		}
 
@@ -826,8 +834,9 @@ func (a *Account) readAnnotations(db *sql.DB) error {
 }
 
 // FromSQLite restores an Account from a SQLite database at the given path.
-// The database must have been created by ToSQLite with schema_version "8",
-// or "7", which predates saved round-trip trades.
+// The database must have been created by ToSQLite with schema_version "9";
+// "8", which predates transaction fees; or "7", which also predates saved
+// round-trip trades.
 // Fields that require a live broker or price DataFrame (broker, prices,
 // registeredMetrics) are not restored.
 func FromSQLite(path string) (*Account, error) {
@@ -869,8 +878,15 @@ func FromSQLite(path string) (*Account, error) {
 
 	// Verify schema version.
 	ver := acct.metadata["schema_version"]
-	if ver != schemaVersion && ver != legacySchemaVersion {
-		return nil, fmt.Errorf("unsupported schema version: %q (expected %q or %q)", ver, schemaVersion, legacySchemaVersion)
+	if ver != schemaVersion && ver != noFeesSchemaVersion && ver != legacySchemaVersion {
+		return nil, fmt.Errorf("unsupported schema version: %q (expected %q, %q or %q)",
+			ver, schemaVersion, noFeesSchemaVersion, legacySchemaVersion)
+	}
+
+	// Files from before the fees column read every transaction's fees as 0.
+	feesColumn := "fees"
+	if ver != schemaVersion {
+		feesColumn = "0"
 	}
 
 	// Restore cash from metadata.
@@ -904,7 +920,7 @@ func FromSQLite(path string) (*Account, error) {
 	}
 
 	// Read transactions.
-	if err := acct.readTransactions(database); err != nil {
+	if err := acct.readTransactions(database, feesColumn); err != nil {
 		return nil, err
 	}
 
@@ -934,7 +950,7 @@ func FromSQLite(path string) (*Account, error) {
 	}
 
 	// Read prediction.
-	if err := acct.readPrediction(database); err != nil {
+	if err := acct.readPrediction(database, feesColumn); err != nil {
 		return nil, err
 	}
 
@@ -1143,8 +1159,8 @@ func (a *Account) readPerfData(db *sql.DB) error {
 	return nil
 }
 
-func (a *Account) readTransactions(db *sql.DB) error {
-	rows, err := db.Query("SELECT batch_id, date, type, ticker, figi, quantity, price, amount, qualified, justification FROM transactions ORDER BY date, batch_id")
+func (a *Account) readTransactions(db *sql.DB, feesColumn string) error {
+	rows, err := db.Query("SELECT batch_id, date, type, ticker, figi, quantity, price, amount, " + feesColumn + ", qualified, justification FROM transactions ORDER BY date, batch_id")
 	if err != nil {
 		return fmt.Errorf("query transactions: %w", err)
 	}
@@ -1156,11 +1172,12 @@ func (a *Account) readTransactions(db *sql.DB) error {
 			dateStr, typStr    string
 			ticker, figi       sql.NullString
 			qty, price, amount sql.NullFloat64
+			fees               float64
 			qualified          sql.NullInt64
 			justification      sql.NullString
 		)
 
-		if err := rows.Scan(&batchID, &dateStr, &typStr, &ticker, &figi, &qty, &price, &amount, &qualified, &justification); err != nil {
+		if err := rows.Scan(&batchID, &dateStr, &typStr, &ticker, &figi, &qty, &price, &amount, &fees, &qualified, &justification); err != nil {
 			return fmt.Errorf("scan transaction: %w", err)
 		}
 
@@ -1181,6 +1198,7 @@ func (a *Account) readTransactions(db *sql.DB) error {
 			Qty:       qty.Float64,
 			Price:     price.Float64,
 			Amount:    amount.Float64,
+			Fees:      fees,
 			Qualified: qualified.Valid && qualified.Int64 == 1,
 		}
 

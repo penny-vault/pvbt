@@ -50,6 +50,7 @@ type SimulatedBroker struct {
 	initialMarginRate float64
 	maxLeverage       float64
 	borrowRate        float64
+	regulatoryFees    broker.RegulatoryFees
 	lastPrices        map[asset.Asset]float64
 	fillPipeline      *broker.Pipeline
 	partialRemainders map[string]partialRemainder
@@ -97,6 +98,29 @@ func (b *SimulatedBroker) SetInitialMarginRate(rate float64) {
 // SetBorrowRate sets the annualized borrow fee rate for short positions.
 func (b *SimulatedBroker) SetBorrowRate(rate float64) {
 	b.borrowRate = rate
+}
+
+// SetRegulatoryFees sets the SEC and FINRA fees charged on every sell
+// fill. The zero value, the default, charges nothing.
+func (b *SimulatedBroker) SetRegulatoryFees(fees broker.RegulatoryFees) {
+	b.regulatoryFees = fees
+}
+
+// newFill builds the fill report for qty shares of order at price,
+// including the regulatory fees on a sale.
+func (b *SimulatedBroker) newFill(order broker.Order, qty, price float64) broker.Fill {
+	fill := broker.Fill{
+		OrderID:  order.ID,
+		Price:    price,
+		Qty:      qty,
+		FilledAt: b.date,
+	}
+
+	if order.Side == broker.Sell {
+		fill.Fees = b.regulatoryFees.SellFees(order.Asset, qty, price)
+	}
+
+	return fill
 }
 
 // SetMaxLeverage sets the gross-leverage cap (LMV+SMV)/Equity used to
@@ -347,12 +371,7 @@ func (b *SimulatedBroker) Submit(ctx context.Context, order broker.Order) error 
 	}
 
 	b.noteFill(order, result.Quantity, result.Price)
-	b.deliverFill(broker.Fill{
-		OrderID:  order.ID,
-		Price:    result.Price,
-		Qty:      result.Quantity,
-		FilledAt: b.date,
-	})
+	b.deliverFill(b.newFill(order, result.Quantity, result.Price))
 
 	// Handle partial fills: queue remainder for next bar.
 	if result.Partial {
@@ -553,12 +572,7 @@ func (b *SimulatedBroker) EvaluatePending() {
 		case stopTriggered:
 			// Stop loss wins (pessimistic) — even if TP also triggered.
 			b.noteFill(stopOrder, stopOrder.Qty, stopFillPrice)
-			b.deliverFill(broker.Fill{
-				OrderID:  stopOrder.ID,
-				Price:    stopFillPrice,
-				Qty:      stopOrder.Qty,
-				FilledAt: b.date,
-			})
+			b.deliverFill(b.newFill(stopOrder, stopOrder.Qty, stopFillPrice))
 
 			delete(b.pending, stopOrder.ID)
 
@@ -570,12 +584,7 @@ func (b *SimulatedBroker) EvaluatePending() {
 
 		case tpTriggered:
 			b.noteFill(tpOrder, tpOrder.Qty, tpFillPrice)
-			b.deliverFill(broker.Fill{
-				OrderID:  tpOrder.ID,
-				Price:    tpFillPrice,
-				Qty:      tpOrder.Qty,
-				FilledAt: b.date,
-			})
+			b.deliverFill(b.newFill(tpOrder, tpOrder.Qty, tpFillPrice))
 
 			delete(b.pending, tpOrder.ID)
 
@@ -636,12 +645,9 @@ func (b *SimulatedBroker) evaluatePartialRemainders() {
 
 		if result.Quantity > 0 {
 			b.noteFill(pr.order, result.Quantity, result.Price)
-			b.deliverFill(broker.Fill{
-				OrderID:  orderID,
-				Price:    result.Price,
-				Qty:      result.Quantity,
-				FilledAt: b.date,
-			})
+			fill := b.newFill(pr.order, result.Quantity, result.Price)
+			fill.OrderID = orderID
+			b.deliverFill(fill)
 		}
 
 		if !result.Partial {

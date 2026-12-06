@@ -47,6 +47,7 @@ func newBacktestCmd(strategy engine.Strategy) *cobra.Command {
 	cmd.Flags().String("risk-profile", "", "Risk profile (conservative, moderate, aggressive, none)")
 	cmd.Flags().Bool("tax", false, "Enable tax optimization")
 	registerMarginFlags(cmd)
+	registerCostFlags(cmd)
 
 	return cmd
 }
@@ -192,6 +193,13 @@ func runBacktest(cmd *cobra.Command, strategy engine.Strategy) error {
 	}
 
 	engineOpts = append(engineOpts, marginOpts...)
+
+	costOpts, err := resolveCostOptions(context.Background(), cmd, provider)
+	if err != nil {
+		return err
+	}
+
+	engineOpts = append(engineOpts, costOpts...)
 
 	if cfg.HasMiddleware() {
 		engineOpts = append(engineOpts, engine.WithMiddlewareConfig(*cfg))

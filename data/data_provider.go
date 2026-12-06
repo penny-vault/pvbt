@@ -82,6 +82,27 @@ type HolidayProvider interface {
 	FetchMarketHolidays(ctx context.Context) ([]tradecron.MarketHoliday, error)
 }
 
+// RegulatoryFeeRates are the SEC Section 31 fee and FINRA Trading Activity
+// Fee rates charged on stock sales.
+type RegulatoryFeeRates struct {
+	// SECPerMillion is the SEC fee in dollars per $1,000,000 of sale
+	// proceeds.
+	SECPerMillion float64
+
+	// TAFPerShare is the FINRA TAF in dollars per share sold.
+	TAFPerShare float64
+
+	// TAFMaxPerTrade caps the TAF for one trade.
+	TAFMaxPerTrade float64
+}
+
+// RegulatoryFeeProvider supplies the regulatory fee rates in effect on a
+// date. It returns an error when no rate is in effect rather than
+// assuming one.
+type RegulatoryFeeProvider interface {
+	FetchRegulatoryFeeRates(ctx context.Context, date time.Time) (RegulatoryFeeRates, error)
+}
+
 // LoadMarketHolidays initializes the tradecron holiday calendar from provider.
 // It does nothing when the calendar is already initialized.
 func LoadMarketHolidays(ctx context.Context, provider HolidayProvider) error {

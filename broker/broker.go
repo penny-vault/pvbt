@@ -152,6 +152,11 @@ type Fill struct {
 	Qty      float64
 	FilledAt time.Time
 	Err      error
+
+	// Fees is the total, in dollars, charged on this fill beyond the
+	// trade value, such as the regulatory fees on a sale. The account
+	// records it on the fill's transaction.
+	Fees float64
 }
 
 // Position represents a holding in the account.
@@ -192,8 +197,13 @@ type Transaction struct {
 	// Price is the per-unit value (for dividends: per-share amount; for splits: the split factor).
 	Price float64
 
-	// Amount is the total cash impact (positive = credit, negative = debit).
+	// Amount is the total cash impact (positive = credit, negative = debit),
+	// including Fees.
 	Amount float64
+
+	// Fees is the total charged on a trade beyond Qty x Price, such as
+	// commissions and regulatory fees. It is already included in Amount.
+	Fees float64
 
 	// Justification is an optional explanation.
 	Justification string

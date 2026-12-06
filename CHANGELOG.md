@@ -12,10 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Strategies can declare an active-assets universe that holds every instrument listed and not yet delisted on the simulation date, re-resolving as assets list and delist over the backtest.
 - Daily `AdjOpen`, `AdjHigh` and `AdjLow` prices from pv-data, adjusted by the same split and dividend factor as `AdjClose`. Before, only intraday data offered them.
 - `signal.ATR` takes an optional price metric: pass `data.AdjClose` to compute it from adjusted high, low and close, so a split inside the window does not show up as one huge true range.
+- Transactions have a `Fees` field for charges on a trade beyond shares times price, such as commissions and regulatory fees. `Amount` includes them, and backtest output files store them in a new `fees` column (schema version 9). Files from earlier versions still open, with fees of zero.
+- The simulated broker can charge the SEC Section 31 fee and the FINRA Trading Activity Fee on every sale, rounded up to the cent per trade, with the TAF capped per trade. Mutual funds are exempt. Set the rates with `engine.WithRegulatoryFees`.
+- `pvbt backtest --fee-model` picks the fees: `fixed` (the default) reads the rates in effect today from pv-data's `sec_fee_rates` and `finra_taf_rates` tables and fails if they are missing; `none` charges nothing.
+- `pvbt backtest` flags for the fill model: `--fill-model close|vwap`, `--slippage` (a percent such as `0.05%` or dollars per share), `--spread-bps` and `--market-impact none|large-cap|small-cap|micro-cap`. The defaults fill at the close with no adjustment, as before.
 - `pvbt backtest` logs a progress line (percent complete, simulation date, elapsed time and ETA) every 5% or every minute when its output goes to a file instead of a terminal, where the interactive progress bar is not drawn. `--no-progress` turns these lines off too.
 
 ### Changed
 
+- `pvbt backtest` now charges SEC and FINRA fees on sales by default, so sale proceeds are slightly lower than before. It needs pv-data with the fee rate tables. Pass `--fee-model none` for the old behavior.
 - Rebalancing a portfolio with many positions is much faster: target weights are compared against projected holdings computed once per rebalance instead of once per position.
 - Loading end-of-day prices from pv-data is faster: prices are converted to floating point in the database rather than decoded from decimal one value at a time.
 

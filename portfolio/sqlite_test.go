@@ -266,6 +266,66 @@ var _ = Describe("SQLite", func() {
 			Expect(txns[2].Justification).To(BeEmpty())
 		})
 
+		It("round-trips transaction fees", func() {
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			acct.Record(portfolio.Transaction{
+				Date:   time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC),
+				Asset:  asset.Asset{CompositeFigi: "SPY001", Ticker: "SPY"},
+				Type:   asset.SellTransaction,
+				Qty:    5,
+				Price:  510,
+				Amount: 2549.96,
+				Fees:   0.04,
+			})
+
+			path := filepath.Join(tmpDir, "fees.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			txns := restored.Transactions()
+			Expect(txns).To(HaveLen(2))
+			Expect(txns[0].Fees).To(Equal(0.0))
+			Expect(txns[1].Fees).To(Equal(0.04))
+			Expect(txns[1].Amount).To(Equal(2549.96))
+		})
+
+		It("reads a schema version 8 file, which has no fees column", func() {
+			acct := portfolio.New(portfolio.WithCash(10_000, time.Time{}))
+
+			acct.Record(portfolio.Transaction{
+				Date:   time.Date(2024, 1, 16, 0, 0, 0, 0, time.UTC),
+				Asset:  asset.Asset{CompositeFigi: "SPY001", Ticker: "SPY"},
+				Type:   asset.BuyTransaction,
+				Qty:    5,
+				Price:  510,
+				Amount: -2550,
+			})
+
+			path := filepath.Join(tmpDir, "v8.db")
+			Expect(acct.ToSQLite(path)).To(Succeed())
+
+			db, err := sql.Open("sqlite", path)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`ALTER TABLE transactions DROP COLUMN fees`)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`ALTER TABLE predicted_transactions DROP COLUMN fees`)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = db.Exec(`UPDATE metadata SET value = '8' WHERE key = 'schema_version'`)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.Close()).To(Succeed())
+
+			restored, err := portfolio.FromSQLite(path)
+			Expect(err).NotTo(HaveOccurred())
+
+			txns := restored.Transactions()
+			Expect(txns).To(HaveLen(2))
+			Expect(txns[1].Fees).To(Equal(0.0))
+			Expect(txns[1].Amount).To(Equal(-2550.0))
+		})
+
 		It("round-trips perfData frequency", func() {
 			spy := asset.Asset{Ticker: "SPY", CompositeFigi: "BBG000BHTMY2"}
 
@@ -639,7 +699,7 @@ var _ = Describe("SQLite", func() {
 
 			var schemaVer string
 			Expect(db.QueryRow(`SELECT value FROM metadata WHERE key='schema_version'`).Scan(&schemaVer)).To(Succeed())
-			Expect(schemaVer).To(Equal("8"))
+			Expect(schemaVer).To(Equal("9"))
 
 			var total int
 			Expect(db.QueryRow(`SELECT COUNT(*) FROM positions_daily`).Scan(&total)).To(Succeed())
