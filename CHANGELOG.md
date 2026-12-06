@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Strategies can declare an active-assets universe that holds every instrument listed and not yet delisted on the simulation date, re-resolving as assets list and delist over the backtest.
 - Daily `AdjOpen`, `AdjHigh` and `AdjLow` prices from pv-data, adjusted by the same split and dividend factor as `AdjClose`. Before, only intraday data offered them.
 - `signal.ATR` takes an optional price metric: pass `data.AdjClose` to compute it from adjusted high, low and close, so a split inside the window does not show up as one huge true range.
+- `pvbt backtest` logs a progress line (percent complete, simulation date, elapsed time and ETA) every 5% or every minute when its output goes to a file instead of a terminal, where the interactive progress bar is not drawn. `--no-progress` turns these lines off too.
 
 ### Changed
 
