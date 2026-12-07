@@ -153,7 +153,9 @@ These methods are available to strategies during Setup and Compute:
 spy := eng.Asset("SPY")
 ```
 
-Resolves a ticker to an `asset.Asset` from the pre-loaded registry. Panics if the ticker is unknown (fail-fast -- catch typos immediately).
+Resolves a reference to an `asset.Asset` from the pre-loaded registry. Panics if the reference cannot be resolved (fail-fast -- catch typos immediately).
+
+A reference is a ticker, a composite FIGI, or `TICKER@FIGI` (for example `eng.Asset("VEA@BBG000QVFB47")`). A FIGI names exactly one security. A bare ticker names the last security to hold it during the run, so prefer `TICKER@FIGI` for tickers that have been reused. The security resolved is the same for the whole run, in `Setup` and `Compute` alike. Before it lists it has no data and cannot be traded; the run fails only if it was not listed on any day of the run.
 
 ### Universes
 

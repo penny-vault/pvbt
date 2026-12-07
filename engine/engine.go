@@ -84,12 +84,17 @@ type Engine struct {
 	//
 	// assetsByTicker holds every asset known for a ticker. Tickers are
 	// reused over time, so one ticker can map to several securities;
-	// lookupAsset picks the one listed on the lookup date.
+	// lookupAsset picks one for the whole run.
 	assetsByTicker map[string][]asset.Asset
-	// assetDate is the date tickers resolve against before the first
-	// step sets currentDate: the backtest start, or the wall clock in
-	// live mode. Zero until a run begins.
-	assetDate             time.Time
+	// assetsByFigi holds every asset in the registry by composite FIGI, so
+	// a strategy can name a security by FIGI instead of by ticker.
+	assetsByFigi map[string]asset.Asset
+	// runFirstDay and runLastDay bound the dates tickers resolve against:
+	// the backtest's first and last days, or from the wall clock onward
+	// in live mode (runLastDay zero). runFirstDay is zero until a run
+	// begins.
+	runFirstDay           time.Time
+	runLastDay            time.Time
 	cache                 *dataCache
 	intradayFill          *intradayFillCache // per-firing next-minute-bar window cache; keyed by currentTime
 	currentDate           time.Time
@@ -109,6 +114,7 @@ func New(strategy Strategy, opts ...Option) *Engine {
 	eng := &Engine{
 		strategy:       strategy,
 		assetsByTicker: make(map[string][]asset.Asset),
+		assetsByFigi:   make(map[string]asset.Asset),
 	}
 	// Lets callers invoke a strategy's Setup directly, outside a run.
 	eng.setupDays = &eng.specialDays
@@ -223,10 +229,17 @@ func (e *Engine) SetBenchmark(a asset.Asset) {
 	e.benchmark = a
 }
 
-// Asset looks up an asset by ticker from the pre-loaded registry.
-// Panics if the ticker cannot be resolved.
-func (e *Engine) Asset(ticker string) asset.Asset {
-	resolved, err := e.lookupAsset(ticker)
+// Asset looks up a security in the pre-loaded registry. The reference is a
+// ticker, a composite FIGI, or both as TICKER@FIGI. Panics if the reference
+// cannot be resolved.
+//
+// A reference names one security for the whole run. A FIGI, alone or after
+// a ticker, names that security exactly. A bare ticker names the last
+// security to hold it during the run, so strategies should give the FIGI
+// when a ticker has belonged to more than one security. Before the security
+// lists, and after it delists, it has no data and cannot be traded.
+func (e *Engine) Asset(ref string) asset.Asset {
+	resolved, err := e.lookupAsset(ref)
 	if err != nil {
 		panic(fmt.Sprintf("engine: %v", err))
 	}
@@ -234,17 +247,48 @@ func (e *Engine) Asset(ticker string) asset.Asset {
 	return resolved
 }
 
-// lookupAsset is Asset for tickers supplied by the user, where an unknown
-// ticker is an error rather than a panic.
-//
-// A ticker resolves to the security that held it on the lookup date: the
-// current simulation date once the run is stepping, otherwise the date the
-// run starts from. It is an error if no security, or more than one, held
-// the ticker on that date.
-func (e *Engine) lookupAsset(ticker string) (asset.Asset, error) {
-	date := e.assetResolutionDate()
-	if date.IsZero() {
-		return asset.Asset{}, fmt.Errorf("cannot resolve asset ticker %q before the run date is known", ticker)
+// lookupAsset is Asset for references supplied by the user, where an
+// unknown reference is an error rather than a panic. It resolves against
+// every day of the run.
+func (e *Engine) lookupAsset(ref string) (asset.Asset, error) {
+	if e.runFirstDay.IsZero() {
+		return asset.Asset{}, fmt.Errorf("cannot resolve asset %q before the run dates are known", ref)
+	}
+
+	return e.resolveAssetDuring(ref, e.runFirstDay, e.runLastDay)
+}
+
+// resolveAssetDuring resolves ref against the days from first to last,
+// inclusive. A zero first or last leaves that side unbounded.
+func (e *Engine) resolveAssetDuring(ref string, first, last time.Time) (asset.Asset, error) {
+	span := newDaySpan(first, last)
+
+	if ticker, figi, explicit := strings.Cut(ref, "@"); explicit {
+		return e.resolveTickerFigi(ref, ticker, figi, span)
+	}
+
+	if security, ok := e.assetsByFigi[ref]; ok {
+		if !span.holds(security) {
+			return asset.Asset{}, fmt.Errorf("security %s (%s) was not listed during %s",
+				ref, describeCandidates([]asset.Asset{security}), span.label)
+		}
+
+		return security, nil
+	}
+
+	candidates, err := e.tickerCandidates(ref)
+	if err != nil {
+		return asset.Asset{}, err
+	}
+
+	return resolveTickerDuring(ref, candidates, span)
+}
+
+// resolveTickerFigi resolves a TICKER@FIGI reference: the security with that
+// FIGI among those that used the ticker, which must be listed during span.
+func (e *Engine) resolveTickerFigi(ref, ticker, figi string, span daySpan) (asset.Asset, error) {
+	if ticker == "" || figi == "" {
+		return asset.Asset{}, fmt.Errorf("asset %q must have the form TICKER@FIGI", ref)
 	}
 
 	candidates, err := e.tickerCandidates(ticker)
@@ -252,7 +296,21 @@ func (e *Engine) lookupAsset(ticker string) (asset.Asset, error) {
 		return asset.Asset{}, err
 	}
 
-	return resolveTickerOn(ticker, candidates, date)
+	for _, candidate := range candidates {
+		if candidate.CompositeFigi != figi {
+			continue
+		}
+
+		if !span.holds(candidate) {
+			return asset.Asset{}, fmt.Errorf("security %s (%s) was not listed during %s",
+				ref, describeCandidates([]asset.Asset{candidate}), span.label)
+		}
+
+		return candidate, nil
+	}
+
+	return asset.Asset{}, fmt.Errorf("ticker %q never belonged to FIGI %s (known securities: %s)",
+		ticker, figi, describeCandidates(candidates))
 }
 
 // tickerCandidates returns every security known to have used ticker. Tickers
@@ -278,49 +336,67 @@ func (e *Engine) tickerCandidates(ticker string) ([]asset.Asset, error) {
 	return candidates, nil
 }
 
-// resolveParamAsset resolves a ticker named by a strategy parameter. Before a
-// run begins (ApplyParams is called ahead of Backtest) the date is not yet
-// known, so it checks that the ticker exists and returns an asset carrying
-// only the ticker; hydration at the start of the run resolves it against the
-// start date.
-func (e *Engine) resolveParamAsset(ticker string) (asset.Asset, error) {
-	if e.assetResolutionDate().IsZero() {
-		if _, err := e.tickerCandidates(ticker); err != nil {
+// resolveParamAsset resolves an asset named by a strategy parameter. Before a
+// run begins (ApplyParams is called ahead of Backtest) the run dates are not
+// yet known, so it checks that the ticker exists and returns an asset
+// carrying only the reference; hydration at the start of the run resolves it
+// against the run dates. A bare composite FIGI cannot be checked until the
+// registry loads, so it is checked then.
+func (e *Engine) resolveParamAsset(ref string) (asset.Asset, error) {
+	if e.runFirstDay.IsZero() {
+		ticker, _, explicit := strings.Cut(ref, "@")
+		if _, err := e.tickerCandidates(ticker); err != nil && (explicit || !isCompositeFigiShaped(ref)) {
 			return asset.Asset{}, err
 		}
 
-		return asset.Asset{Ticker: ticker}, nil
+		return asset.Asset{Ticker: ref}, nil
 	}
 
-	return e.lookupAsset(ticker)
+	return e.lookupAsset(ref)
 }
 
-// assetResolutionDate returns the date tickers resolve against: the current
-// simulation date if the run is stepping, else the run's start date.
-func (e *Engine) assetResolutionDate() time.Time {
-	if !e.currentDate.IsZero() {
-		return e.currentDate
+// isCompositeFigiShaped reports whether ref has the form of a composite
+// FIGI: 12 upper-case letters and digits. No ticker is that long.
+func isCompositeFigiShaped(ref string) bool {
+	const figiLength = 12
+
+	if len(ref) != figiLength {
+		return false
 	}
 
-	return e.assetDate
+	for _, char := range ref {
+		if (char < 'A' || char > 'Z') && (char < '0' || char > '9') {
+			return false
+		}
+	}
+
+	return true
 }
 
 // loadAssetRegistry bulk-loads every known asset from the asset provider,
-// grouped by ticker, and sets the date tickers resolve against until the
-// first step.
-func (e *Engine) loadAssetRegistry(ctx context.Context, asOf time.Time) error {
+// grouped by ticker and by FIGI, and sets the run days references resolve
+// against. A zero last day means the run has no end (live trading).
+func (e *Engine) loadAssetRegistry(ctx context.Context, first, last time.Time) error {
 	allAssets, err := e.assetProvider.Assets(ctx)
 	if err != nil {
 		return fmt.Errorf("loading asset registry: %w", err)
 	}
 
 	byTicker := make(map[string][]asset.Asset)
+	byFigi := make(map[string]asset.Asset, len(allAssets))
+
 	for _, item := range allAssets {
 		byTicker[item.Ticker] = append(byTicker[item.Ticker], item)
+
+		if item.CompositeFigi != "" {
+			byFigi[item.CompositeFigi] = item
+		}
 	}
 
 	e.assetsByTicker = byTicker
-	e.assetDate = asOf
+	e.assetsByFigi = byFigi
+	e.runFirstDay = first
+	e.runLastDay = last
 
 	return nil
 }
@@ -336,37 +412,99 @@ func (e *Engine) resolveBenchmark(ticker string) (asset.Asset, error) {
 	return resolved, nil
 }
 
-// resolveTickerOn picks the one candidate that was listed on date: listed on
-// or before it and not delisted on or before it, matching the definition the
-// active-assets universe uses. Dates compare as calendar days, each in its own
-// location: simulation dates are already in New York time.
-func resolveTickerOn(ticker string, candidates []asset.Asset, date time.Time) (asset.Asset, error) {
-	day := calendarDay(date)
+// resolveTickerDuring picks the last candidate to hold ticker during span:
+// of the candidates listed on any day of span, the one still listed latest.
+// It is an error if none was listed during span, or if more than one was
+// still listed on that latest day.
+func resolveTickerDuring(ticker string, candidates []asset.Asset, span daySpan) (asset.Asset, error) {
+	var latest []asset.Asset
 
-	var held []asset.Asset
+	latestDay := math.MinInt
 
 	for _, candidate := range candidates {
-		if !candidate.Listed.IsZero() && calendarDay(candidate.Listed) > day {
+		if !span.holds(candidate) {
 			continue
 		}
 
-		if !candidate.Delisted.IsZero() && calendarDay(candidate.Delisted) <= day {
-			continue
-		}
+		day := span.lastHeldDay(candidate)
 
-		held = append(held, candidate)
+		switch {
+		case day > latestDay:
+			latest = []asset.Asset{candidate}
+			latestDay = day
+		case day == latestDay:
+			latest = append(latest, candidate)
+		}
 	}
 
-	switch len(held) {
+	switch len(latest) {
 	case 1:
-		return held[0], nil
+		return latest[0], nil
 	case 0:
-		return asset.Asset{}, fmt.Errorf("no security held ticker %q on %s (known securities: %s)",
-			ticker, date.Format(time.DateOnly), describeCandidates(candidates))
+		return asset.Asset{}, fmt.Errorf("no security held ticker %q during %s (known securities: %s)",
+			ticker, span.label, describeCandidates(candidates))
 	default:
-		return asset.Asset{}, fmt.Errorf("more than one security held ticker %q on %s: %s",
-			ticker, date.Format(time.DateOnly), describeCandidates(held))
+		return asset.Asset{}, fmt.Errorf("more than one security held ticker %q at the same time during %s: %s; name one as %s@<FIGI>",
+			ticker, span.label, describeCandidates(latest), ticker)
 	}
+}
+
+// daySpan is a range of calendar days, inclusive at both ends, that a
+// reference resolves against. Unbounded ends are math.MinInt and
+// math.MaxInt.
+type daySpan struct {
+	first int
+	last  int
+	label string
+}
+
+// newDaySpan builds the span from first to last, inclusive. A zero first or
+// last leaves that side unbounded. Dates compare as calendar days, each in
+// its own location: simulation dates are already in New York time.
+func newDaySpan(first, last time.Time) daySpan {
+	span := daySpan{first: math.MinInt, last: math.MaxInt}
+	from := "the earliest data"
+	through := "the present"
+
+	if !first.IsZero() {
+		span.first = calendarDay(first)
+		from = first.Format(time.DateOnly)
+	}
+
+	if !last.IsZero() {
+		span.last = calendarDay(last)
+		through = last.Format(time.DateOnly)
+	}
+
+	span.label = from + " to " + through
+
+	return span
+}
+
+// holds reports whether security was listed on any day of the span: listed
+// on or before its last day and not delisted on or before its first day,
+// matching the definition the active-assets universe uses.
+func (span daySpan) holds(security asset.Asset) bool {
+	if !security.Listed.IsZero() && calendarDay(security.Listed) > span.last {
+		return false
+	}
+
+	if !security.Delisted.IsZero() && calendarDay(security.Delisted) <= span.first {
+		return false
+	}
+
+	return true
+}
+
+// lastHeldDay returns the last day of the span on which security was listed.
+// The day before a delisting is returned as the delisting day minus one,
+// which may not be a real date but still sorts correctly.
+func (span daySpan) lastHeldDay(security asset.Asset) int {
+	if security.Delisted.IsZero() {
+		return span.last
+	}
+
+	return min(calendarDay(security.Delisted)-1, span.last)
 }
 
 // calendarDay returns the year, month and day of t as a sortable integer,
@@ -484,13 +622,43 @@ func (e *Engine) IndexUniverse(indexName string) universe.Universe {
 // pre-listing bars. Each fallback covers dates strictly before its Before
 // cutoff. Order routing and reporting use whichever ticker is live on the
 // order date, so positions migrate naturally when the simulation crosses
-// a cutoff.
+// a cutoff. Each ticker resolves against the dates its segment covers, as
+// Asset describes; a segment that starts after the run ends is never used
+// and is not resolved. Panics if a segment cannot be resolved.
 func (e *Engine) SpliceUniverse(primary string, fallbacks ...universe.SplicePeriod) universe.Universe {
-	u := universe.NewSplice(primary, fallbacks...)
-	u.Resolve(e.Asset)
-	u.SetDataSource(e)
+	splice := universe.NewSplice(primary, fallbacks...)
+	if err := splice.ResolveSegments(e.resolveSpliceSegment); err != nil {
+		panic(fmt.Sprintf("engine: %v", err))
+	}
 
-	return u
+	splice.SetDataSource(e)
+
+	return splice
+}
+
+// resolveSpliceSegment resolves a splice segment's reference against the
+// days the segment covers, from start (inclusive) to end (exclusive), up to
+// the run's last day. The segment's earlier days are not limited to the run,
+// because lookback windows reach back before the run starts.
+func (e *Engine) resolveSpliceSegment(ref string, start, end time.Time) (asset.Asset, error) {
+	if e.runFirstDay.IsZero() {
+		return asset.Asset{}, fmt.Errorf("cannot resolve asset %q before the run dates are known", ref)
+	}
+
+	if !start.IsZero() && !e.runLastDay.IsZero() && calendarDay(start) > calendarDay(e.runLastDay) {
+		return asset.Asset{Ticker: ref}, nil
+	}
+
+	last := e.runLastDay
+
+	if !end.IsZero() {
+		segmentLast := end.AddDate(0, 0, -1)
+		if last.IsZero() || calendarDay(segmentLast) < calendarDay(last) {
+			last = segmentLast
+		}
+	}
+
+	return e.resolveAssetDuring(ref, start, last)
 }
 
 // CurrentDate returns the current simulation date (calendar date, with

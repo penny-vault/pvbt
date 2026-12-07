@@ -74,6 +74,25 @@ func (u *SpliceUniverse) Resolve(lookup func(ticker string) asset.Asset) {
 	}
 }
 
+// ResolveSegments replaces each segment's bare ticker with the security
+// lookup returns for the dates the segment covers: from start, inclusive, to
+// end, exclusive. A zero start or end leaves that side unbounded. The engine
+// helper SpliceUniverse() calls this before returning.
+func (u *SpliceUniverse) ResolveSegments(lookup func(ref string, start, end time.Time) (asset.Asset, error)) error {
+	for ii := range u.segments {
+		segment := &u.segments[ii]
+
+		resolved, err := lookup(segment.asset.Ticker, segment.start, segment.end)
+		if err != nil {
+			return fmt.Errorf("splice segment %s: %w", segment.asset.Ticker, err)
+		}
+
+		segment.asset = resolved
+	}
+
+	return nil
+}
+
 // Assets returns the active ticker as of asOf. Always a single-element slice.
 func (u *SpliceUniverse) Assets(asOf time.Time) []asset.Asset {
 	return []asset.Asset{u.segmentFor(asOf).asset}

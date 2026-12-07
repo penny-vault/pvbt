@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"math"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -104,18 +105,71 @@ var _ = Describe("Resolving a reused ticker", func() {
 		Expect(fund.(*portfolio.Account).Benchmark()).To(Equal(etf))
 	})
 
-	It("resolves a ticker named during Compute on the simulation date", func() {
+	It("resolves to the last security to hold the ticker during the run, in Setup and Compute alike", func() {
 		// VEA changes hands in the middle of the run.
 		before := asset.Asset{CompositeFigi: "FIGI-VEA-A", Ticker: "VEA", Listed: ymd(2020, 1, 2), Delisted: ymd(2024, 2, 15)}
 		after := asset.Asset{CompositeFigi: "FIGI-VEA-B", Ticker: "VEA", Listed: ymd(2024, 2, 15)}
-		strategy := &reusedTickerStrategy{}
+		strategy := &reusedTickerStrategy{benchmark: "VEA"}
 
-		_, err := run(strategy, []asset.Asset{before, after}, ymd(2024, 2, 1), ymd(2024, 2, 29))
+		fund, err := run(strategy, []asset.Asset{before, after}, ymd(2024, 2, 1), ymd(2024, 2, 29))
 		Expect(err).NotTo(HaveOccurred())
 
-		Expect(strategy.Fund).To(Equal(before))
-		Expect(strategy.firstComputeHit).To(Equal(before))
+		Expect(strategy.Fund).To(Equal(after))
+		Expect(strategy.Risky.Assets(ymd(2024, 2, 1))).To(Equal([]asset.Asset{after}))
+		Expect(strategy.firstComputeHit).To(Equal(after))
 		Expect(strategy.lastComputeHit).To(Equal(after))
+		Expect(fund.(*portfolio.Account).Benchmark()).To(Equal(after))
+	})
+
+	It("resolves a run spanning both securities to the later one, which lists after the run starts", func() {
+		strategy := &reusedTickerStrategy{benchmark: "VEA"}
+
+		fund, err := run(strategy, []asset.Asset{etf, old2003}, ymd(2003, 9, 2), ymd(2008, 3, 31))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(strategy.Fund).To(Equal(etf))
+		Expect(strategy.Risky.Assets(ymd(2003, 9, 2))).To(Equal([]asset.Asset{etf}))
+		Expect(strategy.firstComputeHit).To(Equal(etf))
+		Expect(fund.(*portfolio.Account).Benchmark()).To(Equal(etf))
+	})
+
+	DescribeTable("resolves a reference that gives the FIGI to exactly that security",
+		func(fund, risky, benchmark string) {
+			strategy := &reusedTickerStrategy{}
+
+			eng := engine.New(strategy,
+				engine.WithDataProvider(data.NewTestProvider(metrics, makeDailyTestData(ymd(2003, 8, 1), 1750, []asset.Asset{etf, old2003}, metrics))),
+				engine.WithAssetProvider(&mockAssetProvider{assets: []asset.Asset{etf, old2003}}),
+				engine.WithInitialDeposit(100_000.0),
+				engine.WithBenchmarkTicker(benchmark),
+			)
+			Expect(engine.ApplyParams(eng, "", map[string]string{"fund": fund, "risky": risky})).To(Succeed())
+
+			acct, err := eng.Backtest(context.Background(), ymd(2003, 9, 2), ymd(2008, 3, 31))
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(strategy.Fund).To(Equal(old2003))
+			Expect(strategy.Risky.Assets(ymd(2003, 9, 2))).To(Equal([]asset.Asset{old2003}))
+			Expect(acct.(*portfolio.Account).Benchmark()).To(Equal(old2003))
+		},
+		Entry("as TICKER@FIGI", "VEA@PVGZGQKZT203", "VEA@PVGZGQKZT203", "VEA@PVGZGQKZT203"),
+		Entry("as a bare FIGI", "PVGZGQKZT203", "PVGZGQKZT203", "PVGZGQKZT203"),
+	)
+
+	It("fails when the FIGI given with a ticker never belonged to that ticker", func() {
+		_, err := run(&reusedTickerStrategy{}, []asset.Asset{etf, old2003}, ymd(2024, 2, 1), ymd(2024, 2, 29),
+			engine.WithBenchmarkTicker("VEA@BBG000NOPE00"))
+		Expect(err).To(MatchError(And(
+			ContainSubstring(`ticker "VEA" never belonged to FIGI BBG000NOPE00`),
+			ContainSubstring("BBG000QVFB47"),
+			ContainSubstring("PVGZGQKZT203"),
+		)))
+	})
+
+	It("fails when the security a FIGI names was not listed during the run", func() {
+		_, err := run(&reusedTickerStrategy{}, []asset.Asset{etf, old2003}, ymd(2024, 2, 1), ymd(2024, 2, 29),
+			engine.WithBenchmarkTicker("VEA@PVGZGQKZT203"))
+		Expect(err).To(MatchError(ContainSubstring("security VEA@PVGZGQKZT203 (PVGZGQKZT203 listed 2003-09-10 to 2003-11-15) was not listed during 2024-02-01")))
 	})
 
 	It("resolves parameters applied before the run against the run's start date", func() {
@@ -139,18 +193,19 @@ var _ = Describe("Resolving a reused ticker", func() {
 	It("fails, naming the ticker and FIGIs, when no security held the ticker", func() {
 		_, err := run(&reusedTickerStrategy{}, []asset.Asset{etf, old2003}, ymd(2005, 3, 1), ymd(2005, 3, 31))
 		Expect(err).To(MatchError(And(
-			ContainSubstring(`no security held ticker "VEA" on 2005-03-01`),
+			ContainSubstring(`no security held ticker "VEA" during 2005-03-01`),
 			ContainSubstring("BBG000QVFB47"),
 			ContainSubstring("PVGZGQKZT203"),
 		)))
 	})
 
-	It("fails, naming the ticker and FIGIs, when more than one security held the ticker", func() {
+	It("fails, naming the ticker and FIGIs, when more than one security held the ticker at the end of its time in the run", func() {
 		overlapping := asset.Asset{CompositeFigi: "FIGI-VEA-DUP", Ticker: "VEA", Listed: ymd(2020, 1, 2)}
 
 		_, err := run(&reusedTickerStrategy{}, []asset.Asset{etf, overlapping}, ymd(2024, 2, 1), ymd(2024, 2, 29))
 		Expect(err).To(MatchError(And(
-			ContainSubstring(`more than one security held ticker "VEA" on 2024-02-01`),
+			ContainSubstring(`more than one security held ticker "VEA" at the same time during 2024-02-01`),
+			ContainSubstring("VEA@<FIGI>"),
 			ContainSubstring("BBG000QVFB47"),
 			ContainSubstring("FIGI-VEA-DUP"),
 		)))
@@ -164,5 +219,155 @@ var _ = Describe("Resolving a reused ticker", func() {
 		_, err := run(strategy, []asset.Asset{etf}, ymd(2024, 2, 1), ymd(2024, 2, 29),
 			engine.WithBenchmarkTicker("NOPE"))
 		Expect(err).To(MatchError(ContainSubstring(`resolving benchmark: unknown asset ticker "NOPE"`)))
+	})
+})
+
+// lateListingStrategy names a security that lists after the run starts in
+// every way the production failures did: a universe parameter default, a
+// splice built in Setup, and an Engine.Asset lookup in Setup. Each Compute
+// buys one share of the late security.
+type lateListingStrategy struct {
+	Funds universe.Universe `pvbt:"funds" default:"SPY,TQQQ"`
+
+	Levered universe.Universe
+
+	lookupDirect bool
+	direct       asset.Asset
+}
+
+func (s *lateListingStrategy) Name() string { return "lateListing" }
+
+func (s *lateListingStrategy) Setup(eng *engine.Engine) {
+	s.Levered = eng.SpliceUniverse("TQQQ", universe.SplicePeriod{
+		Ticker: "QLD",
+		Before: ymd(2010, 2, 11),
+	})
+
+	if s.lookupDirect {
+		s.direct = eng.Asset("TQQQ")
+	}
+}
+
+func (s *lateListingStrategy) Describe() engine.StrategyDescription {
+	return engine.StrategyDescription{Schedule: "0 16 * * 1-5", Benchmark: "SPY", Warmup: 5}
+}
+
+func (s *lateListingStrategy) Compute(ctx context.Context, _ *engine.Engine, _ portfolio.Portfolio, batch *portfolio.Batch) error {
+	if !s.lookupDirect {
+		return nil
+	}
+
+	return batch.Order(ctx, s.direct, portfolio.Buy, 1)
+}
+
+// makeListedTestData builds daily prices like makeDailyTestData, except that
+// each asset has no data (NaN) before its listing date, as in pv-data.
+func makeListedTestData(start time.Time, nDays int, testAssets []asset.Asset, metrics []data.Metric) *data.DataFrame {
+	times := make([]time.Time, nDays)
+	for dayIdx := range times {
+		day := start.AddDate(0, 0, dayIdx)
+		times[dayIdx] = time.Date(day.Year(), day.Month(), day.Day(), 16, 0, 0, 0, time.UTC)
+	}
+
+	columns := make([][]float64, 0, len(testAssets)*len(metrics))
+
+	for _, testAsset := range testAssets {
+		for _, metric := range metrics {
+			column := make([]float64, nDays)
+
+			for dayIdx, day := range times {
+				switch {
+				case !testAsset.Listed.IsZero() && day.Before(testAsset.Listed):
+					column[dayIdx] = math.NaN()
+				case metric == data.SplitFactor:
+					column[dayIdx] = 1.0
+				case metric == data.Dividend:
+					column[dayIdx] = 0.0
+				default:
+					column[dayIdx] = 100.0 + float64(dayIdx)
+				}
+			}
+
+			columns = append(columns, column)
+		}
+	}
+
+	df, err := data.NewDataFrame(times, testAssets, metrics, data.Daily, columns)
+	Expect(err).NotTo(HaveOccurred())
+
+	return df
+}
+
+var _ = Describe("Resolving a ticker that lists after the run starts", func() {
+	var (
+		spy      asset.Asset
+		qld      asset.Asset
+		tqqq     asset.Asset
+		registry []asset.Asset
+		metrics  []data.Metric
+	)
+
+	BeforeEach(func() {
+		spy = asset.Asset{CompositeFigi: "BBG000BDTBL9", Ticker: "SPY", AssetType: asset.AssetTypeETF, Listed: ymd(1993, 1, 29)}
+		qld = asset.Asset{CompositeFigi: "BBG000BSMBM4", Ticker: "QLD", AssetType: asset.AssetTypeETF, Listed: ymd(2006, 6, 21)}
+		tqqq = asset.Asset{CompositeFigi: "BBG000QB9Y48", Ticker: "TQQQ", AssetType: asset.AssetTypeETF, Listed: ymd(2010, 2, 11)}
+		registry = []asset.Asset{spy, qld, tqqq}
+		metrics = []data.Metric{data.MetricClose, data.AdjClose, data.Dividend, data.MetricHigh, data.MetricLow, data.SplitFactor, data.Volume}
+	})
+
+	run := func(strategy engine.Strategy, start, end time.Time) (portfolio.Portfolio, error) {
+		df := makeListedTestData(ymd(2009, 11, 2), 200, registry, metrics)
+
+		return engine.New(strategy,
+			engine.WithDataProvider(data.NewTestProvider(metrics, df)),
+			engine.WithAssetProvider(&mockAssetProvider{assets: registry}),
+			engine.WithInitialDeposit(100_000.0),
+		).Backtest(context.Background(), start, end)
+	}
+
+	It("runs, and the security trades only once it lists", func() {
+		strategy := &lateListingStrategy{lookupDirect: true}
+
+		acct, err := run(strategy, ymd(2010, 1, 4), ymd(2010, 3, 31))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(strategy.direct).To(Equal(tqqq))
+		Expect(strategy.Funds.Assets(ymd(2010, 1, 4))).To(Equal([]asset.Asset{spy, tqqq}))
+		Expect(strategy.Levered.Assets(ymd(2010, 1, 15))).To(Equal([]asset.Asset{qld}))
+		Expect(strategy.Levered.Assets(ymd(2010, 3, 1))).To(Equal([]asset.Asset{tqqq}))
+
+		var buys []portfolio.Transaction
+
+		for _, txn := range acct.Transactions() {
+			if txn.Type == asset.BuyTransaction {
+				buys = append(buys, txn)
+			}
+		}
+
+		Expect(buys).NotTo(BeEmpty())
+
+		for _, buy := range buys {
+			Expect(buy.Asset).To(Equal(tqqq))
+			Expect(buy.Date.Before(tqqq.Listed)).To(BeFalse(), "bought on %s, before TQQQ listed", buy.Date)
+		}
+	})
+
+	It("does not resolve a splice segment that starts after the run ends", func() {
+		strategy := &lateListingStrategy{}
+		strategy.Funds = universe.NewStatic("SPY")
+
+		_, err := run(strategy, ymd(2010, 1, 4), ymd(2010, 1, 29))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(strategy.Levered.Assets(ymd(2010, 1, 15))).To(Equal([]asset.Asset{qld}))
+	})
+
+	It("fails when the ticker belongs to no security at any point in the run", func() {
+		strategy := &lateListingStrategy{lookupDirect: true}
+		strategy.Funds = universe.NewStatic("SPY")
+
+		Expect(func() {
+			_, _ = run(strategy, ymd(2010, 1, 4), ymd(2010, 1, 29))
+		}).To(PanicWith(ContainSubstring(`no security held ticker "TQQQ" during 2010-01-04`)))
 	})
 })
