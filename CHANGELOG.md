@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-07
+
 ### Added
 
 - Strategies can name a security by composite FIGI, alone or as `TICKER@FIGI`, anywhere a ticker is accepted.
@@ -426,7 +428,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built-in signals, selectors, weighting and universe filters.
 - Trade previews, annotations and saved backtests.
 
-[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.16.0...HEAD
+[unreleased]: https://github.com/penny-vault/pvbt/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/penny-vault/pvbt/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/penny-vault/pvbt/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/penny-vault/pvbt/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/penny-vault/pvbt/compare/v0.14.1...v0.15.0
