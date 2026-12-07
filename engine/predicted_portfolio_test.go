@@ -91,6 +91,34 @@ func (s *quantityOnlyStrategy) Compute(ctx context.Context, _ *engine.Engine, _ 
 
 var _ engine.Strategy = (*quantityOnlyStrategy)(nil)
 
+// windowProbeStrategy records the latest close its window shows, then buys
+// one share of SPY.
+type windowProbeStrategy struct {
+	spy             asset.Asset
+	lastWindowClose float64
+}
+
+func (s *windowProbeStrategy) Name() string { return "window-probe-test" }
+
+func (s *windowProbeStrategy) Setup(eng *engine.Engine) {
+	s.spy = eng.Asset("SPY")
+}
+
+func (s *windowProbeStrategy) Describe() engine.StrategyDescription {
+	return engine.StrategyDescription{Schedule: "0 16 * * 5"}
+}
+
+func (s *windowProbeStrategy) Compute(ctx context.Context, eng *engine.Engine, _ portfolio.Portfolio, batch *portfolio.Batch) error {
+	df, err := eng.Universe(s.spy).Window(ctx, portfolio.Days(5), data.MetricClose)
+	if err != nil {
+		return err
+	}
+
+	s.lastWindowClose = df.Last().Value(s.spy, data.MetricClose)
+
+	return batch.Order(ctx, s.spy, portfolio.Buy, 1)
+}
+
 var _ = Describe("PredictedPortfolio", func() {
 	var (
 		spyAsset      asset.Asset
@@ -177,6 +205,47 @@ var _ = Describe("PredictedPortfolio", func() {
 		Expect(predictedBuys).To(HaveLen(1), "expected the predicted buy on 2024-01-19")
 		Expect(predictedBuys[0].Date.In(newYork).Format(time.DateOnly)).To(Equal("2024-01-19"))
 		Expect(predictedBuys[0].Price).To(Equal(testData.Value(spyAsset, data.MetricClose)), "fills at the last known close")
+	})
+
+	It("never sees data from after the backtest ends", func() {
+		// Data runs well past the backtest's last day, Friday 2024-01-12, and
+		// each day's close differs. The next firing is Friday 2024-01-19.
+		testData := makeDailyTestData(dataStart, 60, testAssets, metrics)
+		provider := data.NewTestProvider(metrics, testData)
+
+		strategy := &windowProbeStrategy{}
+		eng := engine.New(strategy,
+			engine.WithDataProvider(provider),
+			engine.WithAssetProvider(assetProvider),
+			engine.WithInitialDeposit(100_000.0),
+		)
+
+		newYork, err := time.LoadLocation("America/New_York")
+		Expect(err).NotTo(HaveOccurred())
+
+		backtestEnd := time.Date(2024, 1, 12, 0, 0, 0, 0, newYork)
+
+		_, err = eng.Backtest(context.Background(), time.Date(2024, 1, 2, 0, 0, 0, 0, newYork), backtestEnd)
+		Expect(err).NotTo(HaveOccurred())
+
+		// The data's row for 2024-01-12 is its twelfth.
+		lastBacktestClose := testData.Column(spyAsset, data.MetricClose)[11]
+
+		predictedPortfolio, err := eng.PredictedPortfolio(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(strategy.lastWindowClose).To(Equal(lastBacktestClose), "window shows the last backtest close")
+
+		var predictedBuys []portfolio.Transaction
+
+		for _, tx := range predictedPortfolio.Transactions() {
+			if tx.Type == asset.BuyTransaction && tx.Date.After(backtestEnd.AddDate(0, 0, 1)) {
+				predictedBuys = append(predictedBuys, tx)
+			}
+		}
+
+		Expect(predictedBuys).To(HaveLen(1))
+		Expect(predictedBuys[0].Price).To(Equal(lastBacktestClose), "fills at the last backtest close")
 	})
 
 	It("predicts with minimal forward-fill for day-before", func() {

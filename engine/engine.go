@@ -769,6 +769,13 @@ func (e *Engine) Fetch(ctx context.Context, assets []asset.Asset, lookback portf
 	rangeStart := periodToTime(e.currentDate, lookback)
 	rangeEnd := e.capDailyRangeEnd(e.currentDate)
 
+	// A prediction sees no data after the last simulated date; the
+	// forward-fill below carries that date's row to the predicted date.
+	if e.predictingPastData(rangeEnd) {
+		rangeEnd = e.predictedFrom
+		rangeStart = minTime(rangeStart, rangeEnd)
+	}
+
 	tickers := make([]string, len(assets))
 
 	figis := make([]string, len(assets))
@@ -827,14 +834,14 @@ func (e *Engine) FetchAt(ctx context.Context, assets []asset.Asset, timestamp ti
 
 	timestamp = e.capDailyRangeEnd(timestamp)
 
-	// A predicted date is usually past the end of the data. Fetch from the
-	// last simulated date so there is a row to carry forward to it.
-	rangeStart := timestamp
-	if e.predicting && !e.predictedFrom.IsZero() && e.predictedFrom.Before(timestamp) {
-		rangeStart = e.predictedFrom
+	// A prediction sees no data after the last simulated date: fetch that
+	// date's row and carry it forward to the predicted date.
+	fetchDate := timestamp
+	if e.predictingPastData(timestamp) {
+		fetchDate = e.predictedFrom
 	}
 
-	result, err := e.fetchRange(ctx, assets, metrics, rangeStart, timestamp)
+	result, err := e.fetchRange(ctx, assets, metrics, fetchDate, fetchDate)
 	if err != nil {
 		return nil, err
 	}
@@ -933,6 +940,11 @@ func (e *Engine) FetchFundamentalsByDateKey(
 		}
 
 		maxEventDate = opts.asOfDate
+	}
+
+	// A prediction sees no filings after the last simulated date.
+	if e.predictingPastData(maxEventDate) {
+		maxEventDate = e.predictedFrom
 	}
 
 	dimension := e.fundamentalDimension
@@ -1446,6 +1458,21 @@ func (e *Engine) Prices(ctx context.Context, assets ...asset.Asset) (*data.DataF
 		data.MetricClose, data.MetricHigh, data.MetricLow,
 		data.Volume, data.Dividend, data.SplitFactor,
 	})
+}
+
+// predictingPastData reports whether the engine is predicting and date is
+// after the last simulated date, so data for it must not be used.
+func (e *Engine) predictingPastData(date time.Time) bool {
+	return e.predicting && !e.predictedFrom.IsZero() && date.After(e.predictedFrom)
+}
+
+// minTime returns the earlier of two times.
+func minTime(first, second time.Time) time.Time {
+	if second.Before(first) {
+		return second
+	}
+
+	return first
 }
 
 // capDailyRangeEnd caps the end of a daily data request during an
