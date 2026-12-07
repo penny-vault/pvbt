@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Strategies can name a security by composite FIGI, either alone or as `TICKER@FIGI` (for example `VEA@BBG000QVFB47`), anywhere a ticker is accepted: parameter defaults, presets, `--benchmark`, `Engine.Asset` and `universe.NewStatic`. This pins a reused ticker to one company, and the strategy guide now recommends it.
+- Strategies can name a security by composite FIGI, alone or as `TICKER@FIGI`, anywhere a ticker is accepted.
 
 ### Fixed
 
-- A backtest no longer crashes when a security the strategy names lists after the run starts, such as TQQQ, STIP or VOO in a run from 2010-01-04. A bare ticker now resolves to the last security to hold it during the run, the same one in `Setup` and `Compute`, and has no data or fills until it lists. The run fails only if no security held the ticker on any day of the run, and splice fallbacks resolve against the dates they cover.
+- A backtest no longer crashes when a security it names lists after the run starts. A bare ticker resolves to the last security to hold it during the run.
+- The predicted next trade now fills at the last known close instead of failing with "no close price".
 
 ## [0.16.0] - 2026-12-06
 

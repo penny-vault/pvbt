@@ -142,6 +142,43 @@ var _ = Describe("PredictedPortfolio", func() {
 		Expect(hasBuy).To(BeTrue(), "expected buy transactions in predicted portfolio")
 	})
 
+	It("fills the predicted trade when the data ends at the last day of the backtest", func() {
+		// Data runs through Friday 2024-01-12, the backtest's last day, and no
+		// further, as in production. The next firing is Friday 2024-01-19.
+		testData := makeDailyTestData(dataStart, 12, testAssets, metrics)
+		provider := data.NewTestProvider(metrics, testData)
+
+		strategy := &quantityOnlyStrategy{schedule: "0 16 * * 5"}
+		eng := engine.New(strategy,
+			engine.WithDataProvider(provider),
+			engine.WithAssetProvider(assetProvider),
+			engine.WithInitialDeposit(100_000.0),
+		)
+
+		newYork, err := time.LoadLocation("America/New_York")
+		Expect(err).NotTo(HaveOccurred())
+
+		backtestEnd := time.Date(2024, 1, 12, 0, 0, 0, 0, newYork)
+
+		_, err = eng.Backtest(context.Background(), time.Date(2024, 1, 2, 0, 0, 0, 0, newYork), backtestEnd)
+		Expect(err).NotTo(HaveOccurred())
+
+		predictedPortfolio, err := eng.PredictedPortfolio(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+
+		var predictedBuys []portfolio.Transaction
+
+		for _, tx := range predictedPortfolio.Transactions() {
+			if tx.Type == asset.BuyTransaction && tx.Date.After(backtestEnd.AddDate(0, 0, 1)) {
+				predictedBuys = append(predictedBuys, tx)
+			}
+		}
+
+		Expect(predictedBuys).To(HaveLen(1), "expected the predicted buy on 2024-01-19")
+		Expect(predictedBuys[0].Date.In(newYork).Format(time.DateOnly)).To(Equal("2024-01-19"))
+		Expect(predictedBuys[0].Price).To(Equal(testData.Value(spyAsset, data.MetricClose)), "fills at the last known close")
+	})
+
 	It("predicts with minimal forward-fill for day-before", func() {
 		testData := makeDailyTestData(dataStart, 400, testAssets, metrics)
 		provider := data.NewTestProvider(metrics, testData)

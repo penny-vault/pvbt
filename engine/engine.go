@@ -93,16 +93,19 @@ type Engine struct {
 	// the backtest's first and last days, or from the wall clock onward
 	// in live mode (runLastDay zero). runFirstDay is zero until a run
 	// begins.
-	runFirstDay           time.Time
-	runLastDay            time.Time
-	cache                 *dataCache
-	intradayFill          *intradayFillCache // per-firing next-minute-bar window cache; keyed by currentTime
-	currentDate           time.Time
-	currentTime           time.Time // intra-day firing timestamp; equals currentDate (end-of-day) outside of intra-day Compute calls
-	start                 time.Time
-	end                   time.Time
-	metricProvider        map[data.Metric]data.BatchProvider
-	predicting            bool
+	runFirstDay    time.Time
+	runLastDay     time.Time
+	cache          *dataCache
+	intradayFill   *intradayFillCache // per-firing next-minute-bar window cache; keyed by currentTime
+	currentDate    time.Time
+	currentTime    time.Time // intra-day firing timestamp; equals currentDate (end-of-day) outside of intra-day Compute calls
+	start          time.Time
+	end            time.Time
+	metricProvider map[data.Metric]data.BatchProvider
+	predicting     bool
+	// predictedFrom is the last simulated date while predicting: the
+	// latest date with real data. Zero otherwise.
+	predictedFrom         time.Time
 	measurementsEvaluated int
 
 	children       []*childEntry
@@ -824,18 +827,29 @@ func (e *Engine) FetchAt(ctx context.Context, assets []asset.Asset, timestamp ti
 
 	timestamp = e.capDailyRangeEnd(timestamp)
 
-	result, err := e.fetchRange(ctx, assets, metrics, timestamp, timestamp)
+	// A predicted date is usually past the end of the data. Fetch from the
+	// last simulated date so there is a row to carry forward to it.
+	rangeStart := timestamp
+	if e.predicting && !e.predictedFrom.IsZero() && e.predictedFrom.Before(timestamp) {
+		rangeStart = e.predictedFrom
+	}
+
+	result, err := e.fetchRange(ctx, assets, metrics, rangeStart, timestamp)
 	if err != nil {
 		return nil, err
 	}
 
-	if e.predicting && result.Len() > 0 && result.End().Before(timestamp) {
-		filled, fillErr := ForwardFillTo(result, timestamp)
-		if fillErr != nil {
-			return nil, fmt.Errorf("engine: forward-fill in FetchAt: %w", fillErr)
+	if e.predicting && result.Len() > 0 {
+		if result.End().Before(timestamp) {
+			filled, fillErr := ForwardFillTo(result, timestamp)
+			if fillErr != nil {
+				return nil, fmt.Errorf("engine: forward-fill in FetchAt: %w", fillErr)
+			}
+
+			result = filled
 		}
 
-		result = filled
+		result = result.Last()
 	}
 
 	if e.riskFreeResolved && len(e.riskFreeTimes) > 0 && result.Len() > 0 {
@@ -1791,6 +1805,7 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 	savedDate := e.currentDate
 	savedTime := e.currentTime
 	e.predicting = true
+	e.predictedFrom = savedDate
 	e.currentDate = predictedDate
 	e.currentTime = predictedDate
 
@@ -1798,6 +1813,7 @@ func (e *Engine) PredictedPortfolio(ctx context.Context) (portfolio.Portfolio, e
 		e.currentDate = savedDate
 		e.currentTime = savedTime
 		e.predicting = false
+		e.predictedFrom = time.Time{}
 		e.children = savedChildren
 		e.childrenByName = savedChildrenByName
 	}()
