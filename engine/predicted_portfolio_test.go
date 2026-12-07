@@ -68,6 +68,29 @@ func (s *predictStrategy) Compute(ctx context.Context, eng *engine.Engine, fund 
 // Ensure predictStrategy satisfies the Strategy interface.
 var _ engine.Strategy = (*predictStrategy)(nil)
 
+// quantityOnlyStrategy buys one share of SPY each time it runs, without
+// requesting any weights.
+type quantityOnlyStrategy struct {
+	spy      asset.Asset
+	schedule string
+}
+
+func (s *quantityOnlyStrategy) Name() string { return "quantity-only-test" }
+
+func (s *quantityOnlyStrategy) Setup(eng *engine.Engine) {
+	s.spy = eng.Asset("SPY")
+}
+
+func (s *quantityOnlyStrategy) Describe() engine.StrategyDescription {
+	return engine.StrategyDescription{Schedule: s.schedule}
+}
+
+func (s *quantityOnlyStrategy) Compute(ctx context.Context, _ *engine.Engine, _ portfolio.Portfolio, batch *portfolio.Batch) error {
+	return batch.Order(ctx, s.spy, portfolio.Buy, 1)
+}
+
+var _ engine.Strategy = (*quantityOnlyStrategy)(nil)
+
 var _ = Describe("PredictedPortfolio", func() {
 	var (
 		spyAsset      asset.Asset
@@ -284,6 +307,10 @@ var _ = Describe("PredictedPortfolio", func() {
 		Expect(pred.Annotations[0].Key).To(Equal("action"))
 		Expect(pred.Annotations[0].Value).To(Equal("buy SPY"))
 
+		// The prediction carries the target book its run set, without the
+		// whole-share rounding the predicted holdings have.
+		Expect(pred.Targets).To(Equal(map[asset.Asset]float64{spyAsset: 1.0}))
+
 		// The prediction must not leak into the account's actual state.
 		for _, tx := range result.Transactions() {
 			Expect(tx.Date.After(backtestEnd)).To(BeFalse(),
@@ -312,6 +339,36 @@ var _ = Describe("PredictedPortfolio", func() {
 		Expect(restoredPred.Annotations).To(HaveLen(1))
 		Expect(restoredPred.Annotations[0].Key).To(Equal("action"))
 		Expect(restoredPred.Annotations[0].Value).To(Equal("buy SPY"))
+		Expect(restoredPred.Targets).To(Equal(map[asset.Asset]float64{spyAsset: 1.0}))
+
+		// The backtest's own batch saved its targets too, and the
+		// prediction run did not add a batch to the account.
+		batches := restored.Batches()
+		Expect(batches).To(HaveLen(1))
+		Expect(batches[0].Targets).To(Equal(map[asset.Asset]float64{spyAsset: 1.0}))
+	})
+
+	It("records no predicted targets when the prediction run requests no weights", func() {
+		testData := makeDailyTestData(dataStart, 400, testAssets, metrics)
+		provider := data.NewTestProvider(metrics, testData)
+
+		strategy := &quantityOnlyStrategy{schedule: "0 16 5 * *"}
+		eng := engine.New(strategy,
+			engine.WithDataProvider(provider),
+			engine.WithAssetProvider(assetProvider),
+			engine.WithInitialDeposit(100_000.0),
+		)
+
+		backtestStart := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+		backtestEnd := time.Date(2024, 1, 15, 0, 0, 0, 0, time.UTC)
+
+		result, err := eng.Backtest(context.Background(), backtestStart, backtestEnd)
+		Expect(err).NotTo(HaveOccurred())
+
+		pred := result.Prediction()
+		Expect(pred).NotTo(BeNil())
+		Expect(pred.Transactions).NotTo(BeEmpty())
+		Expect(pred.Targets).To(BeNil())
 	})
 
 	It("returns error when no schedule is set", func() {

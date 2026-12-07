@@ -32,7 +32,12 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = "9"
+const schemaVersion = "10"
+
+// noTargetsSchemaVersion is the schema before target weights were saved.
+// FromSQLite still reads it; an account read from it has no batch or
+// predicted targets.
+const noTargetsSchemaVersion = "9"
 
 // noFeesSchemaVersion is the schema before transactions had a fees column.
 // FromSQLite still reads it, with every transaction's Fees set to zero.
@@ -63,11 +68,21 @@ CREATE TABLE perf_data (
 );
 
 CREATE TABLE batches (
-    batch_id  INTEGER PRIMARY KEY,
-    timestamp INTEGER NOT NULL
+    batch_id    INTEGER PRIMARY KEY,
+    timestamp   INTEGER NOT NULL,
+    has_targets INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX idx_batches_timestamp ON batches(timestamp);
+
+CREATE TABLE targets (
+    batch_id INTEGER NOT NULL,
+    ticker   TEXT NOT NULL,
+    figi     TEXT NOT NULL,
+    weight   REAL NOT NULL
+);
+
+CREATE INDEX idx_targets_batch ON targets(batch_id);
 
 CREATE TABLE transactions (
     batch_id      INTEGER NOT NULL DEFAULT 0,
@@ -134,7 +149,14 @@ CREATE TABLE positions_daily (
 CREATE INDEX idx_positions_daily_ticker ON positions_daily(ticker, date);
 
 CREATE TABLE prediction (
-    date TEXT NOT NULL
+    date        TEXT NOT NULL,
+    has_targets INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE predicted_targets (
+    ticker TEXT NOT NULL,
+    figi   TEXT NOT NULL,
+    weight REAL NOT NULL
 );
 
 CREATE TABLE predicted_transactions (
@@ -502,19 +524,55 @@ func (a *Account) writeBatches(tx *sql.Tx) error {
 		return nil
 	}
 
-	stmt, err := tx.Prepare("INSERT INTO batches (batch_id, timestamp) VALUES (?, ?)")
+	stmt, err := tx.Prepare("INSERT INTO batches (batch_id, timestamp, has_targets) VALUES (?, ?, ?)")
 	if err != nil {
 		return fmt.Errorf("prepare batches: %w", err)
 	}
 	defer stmt.Close()
 
+	targetStmt, err := tx.Prepare("INSERT INTO targets (batch_id, ticker, figi, weight) VALUES (?, ?, ?, ?)")
+	if err != nil {
+		return fmt.Errorf("prepare targets: %w", err)
+	}
+	defer targetStmt.Close()
+
 	for _, rec := range a.batches {
-		if _, err := stmt.Exec(rec.BatchID, rec.Timestamp.UnixNano()); err != nil {
+		hasTargets := 0
+		if rec.Targets != nil {
+			hasTargets = 1
+		}
+
+		if _, err := stmt.Exec(rec.BatchID, rec.Timestamp.UnixNano(), hasTargets); err != nil {
 			return fmt.Errorf("insert batch: %w", err)
+		}
+
+		for _, ast := range sortedTargetAssets(rec.Targets) {
+			if _, err := targetStmt.Exec(rec.BatchID, ast.Ticker, ast.CompositeFigi, rec.Targets[ast]); err != nil {
+				return fmt.Errorf("insert target for batch %d: %w", rec.BatchID, err)
+			}
 		}
 	}
 
 	return nil
+}
+
+// sortedTargetAssets returns the assets of a target book ordered by ticker
+// then FIGI, so the saved rows are deterministic.
+func sortedTargetAssets(targets map[asset.Asset]float64) []asset.Asset {
+	assets := make([]asset.Asset, 0, len(targets))
+	for ast := range targets {
+		assets = append(assets, ast)
+	}
+
+	sort.Slice(assets, func(ii, jj int) bool {
+		if assets[ii].Ticker != assets[jj].Ticker {
+			return assets[ii].Ticker < assets[jj].Ticker
+		}
+
+		return assets[ii].CompositeFigi < assets[jj].CompositeFigi
+	})
+
+	return assets
 }
 
 func (a *Account) writeHoldings(tx *sql.Tx) error {
@@ -632,9 +690,26 @@ func (a *Account) writePrediction(tx *sql.Tx) error {
 		return nil
 	}
 
-	if _, err := tx.Exec("INSERT INTO prediction (date) VALUES (?)",
-		a.prediction.Date.Format(dateFormat)); err != nil {
+	hasTargets := 0
+	if a.prediction.Targets != nil {
+		hasTargets = 1
+	}
+
+	if _, err := tx.Exec("INSERT INTO prediction (date, has_targets) VALUES (?, ?)",
+		a.prediction.Date.Format(dateFormat), hasTargets); err != nil {
 		return fmt.Errorf("insert prediction: %w", err)
+	}
+
+	targetStmt, err := tx.Prepare("INSERT INTO predicted_targets (ticker, figi, weight) VALUES (?, ?, ?)")
+	if err != nil {
+		return fmt.Errorf("prepare predicted_targets: %w", err)
+	}
+	defer targetStmt.Close()
+
+	for _, ast := range sortedTargetAssets(a.prediction.Targets) {
+		if _, err := targetStmt.Exec(ast.Ticker, ast.CompositeFigi, a.prediction.Targets[ast]); err != nil {
+			return fmt.Errorf("insert predicted_target: %w", err)
+		}
 	}
 
 	txnStmt, err := tx.Prepare("INSERT INTO predicted_transactions (date, type, ticker, figi, quantity, price, amount, fees, justification) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -685,10 +760,18 @@ func (a *Account) writePrediction(tx *sql.Tx) error {
 	return nil
 }
 
-func (a *Account) readPrediction(db *sql.DB, feesColumn string) error {
-	var dateStr string
+func (a *Account) readPrediction(db *sql.DB, feesColumn string, savesTargets bool) error {
+	var (
+		dateStr    string
+		hasTargets int
+	)
 
-	err := db.QueryRow("SELECT date FROM prediction").Scan(&dateStr)
+	hasTargetsColumn := "0"
+	if savesTargets {
+		hasTargetsColumn = "has_targets"
+	}
+
+	err := db.QueryRow("SELECT date, "+hasTargetsColumn+" FROM prediction").Scan(&dateStr, &hasTargets)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -804,9 +887,50 @@ func (a *Account) readPrediction(db *sql.DB, feesColumn string) error {
 		return err
 	}
 
+	if hasTargets != 0 {
+		targets, err := readTargetRows(db, "SELECT ticker, figi, weight FROM predicted_targets ORDER BY rowid")
+		if err != nil {
+			return fmt.Errorf("read predicted_targets: %w", err)
+		}
+
+		pred.Targets = targets
+	}
+
 	a.prediction = pred
 
 	return nil
+}
+
+// readTargetRows reads (ticker, figi, weight) rows into a target book. The
+// result is never nil, so an all-cash book stays distinguishable from a
+// batch with no targets.
+func readTargetRows(db *sql.DB, query string) (map[asset.Asset]float64, error) {
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
+	defer rows.Close()
+
+	targets := make(map[asset.Asset]float64)
+
+	for rows.Next() {
+		var (
+			ticker, figi string
+			weight       float64
+		)
+
+		if err := rows.Scan(&ticker, &figi, &weight); err != nil {
+			return nil, fmt.Errorf("scan: %w", err)
+		}
+
+		targets[asset.Asset{Ticker: ticker, CompositeFigi: figi}] = weight
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return targets, nil
 }
 
 func (a *Account) readAnnotations(db *sql.DB) error {
@@ -834,9 +958,9 @@ func (a *Account) readAnnotations(db *sql.DB) error {
 }
 
 // FromSQLite restores an Account from a SQLite database at the given path.
-// The database must have been created by ToSQLite with schema_version "9";
-// "8", which predates transaction fees; or "7", which also predates saved
-// round-trip trades.
+// The database must have been created by ToSQLite with schema_version "10";
+// "9", which predates saved target weights; "8", which also predates
+// transaction fees; or "7", which also predates saved round-trip trades.
 // Fields that require a live broker or price DataFrame (broker, prices,
 // registeredMetrics) are not restored.
 func FromSQLite(path string) (*Account, error) {
@@ -878,16 +1002,19 @@ func FromSQLite(path string) (*Account, error) {
 
 	// Verify schema version.
 	ver := acct.metadata["schema_version"]
-	if ver != schemaVersion && ver != noFeesSchemaVersion && ver != legacySchemaVersion {
-		return nil, fmt.Errorf("unsupported schema version: %q (expected %q, %q or %q)",
-			ver, schemaVersion, noFeesSchemaVersion, legacySchemaVersion)
+	if ver != schemaVersion && ver != noTargetsSchemaVersion && ver != noFeesSchemaVersion && ver != legacySchemaVersion {
+		return nil, fmt.Errorf("unsupported schema version: %q (expected %q, %q, %q or %q)",
+			ver, schemaVersion, noTargetsSchemaVersion, noFeesSchemaVersion, legacySchemaVersion)
 	}
 
 	// Files from before the fees column read every transaction's fees as 0.
 	feesColumn := "fees"
-	if ver != schemaVersion {
+	if ver == noFeesSchemaVersion || ver == legacySchemaVersion {
 		feesColumn = "0"
 	}
+
+	// Files from before target weights were saved have no targets.
+	savesTargets := ver == schemaVersion
 
 	// Restore cash from metadata.
 	if cashStr, ok := acct.metadata["cash"]; ok {
@@ -925,7 +1052,7 @@ func FromSQLite(path string) (*Account, error) {
 	}
 
 	// Read batches.
-	if err := acct.readBatches(database); err != nil {
+	if err := acct.readBatches(database, savesTargets); err != nil {
 		return nil, err
 	}
 
@@ -950,7 +1077,7 @@ func FromSQLite(path string) (*Account, error) {
 	}
 
 	// Read prediction.
-	if err := acct.readPrediction(database, feesColumn); err != nil {
+	if err := acct.readPrediction(database, feesColumn, savesTargets); err != nil {
 		return nil, err
 	}
 
@@ -1219,24 +1346,80 @@ func (a *Account) readTransactions(db *sql.DB, feesColumn string) error {
 	return rows.Err()
 }
 
-func (a *Account) readBatches(db *sql.DB) error {
-	rows, err := db.Query("SELECT batch_id, timestamp FROM batches ORDER BY batch_id")
+func (a *Account) readBatches(db *sql.DB, savesTargets bool) error {
+	hasTargetsColumn := "0"
+	if savesTargets {
+		hasTargetsColumn = "has_targets"
+	}
+
+	rows, err := db.Query("SELECT batch_id, timestamp, " + hasTargetsColumn + " FROM batches ORDER BY batch_id")
 	if err != nil {
 		return fmt.Errorf("query batches: %w", err)
 	}
 	defer rows.Close()
 
+	// recordIndex maps a batch id to its position in a.batches.
+	recordIndex := make(map[int]int)
+
 	for rows.Next() {
-		var rec batchRecord
+		var (
+			rec        batchRecord
+			nanos      int64
+			hasTargets int
+		)
 
-		var nanos int64
-
-		if err := rows.Scan(&rec.BatchID, &nanos); err != nil {
+		if err := rows.Scan(&rec.BatchID, &nanos, &hasTargets); err != nil {
 			return fmt.Errorf("scan batch: %w", err)
 		}
 
 		rec.Timestamp = time.Unix(0, nanos).UTC()
+
+		if hasTargets != 0 {
+			rec.Targets = make(map[asset.Asset]float64)
+		}
+
+		recordIndex[rec.BatchID] = len(a.batches)
 		a.batches = append(a.batches, rec)
+	}
+
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	if !savesTargets {
+		return nil
+	}
+
+	return a.readBatchTargets(db, recordIndex)
+}
+
+// readBatchTargets fills each batch record's target book from the targets
+// table. A target row for a batch that is missing or not flagged as having
+// targets means the file is inconsistent, and is reported as an error.
+func (a *Account) readBatchTargets(db *sql.DB, recordIndex map[int]int) error {
+	rows, err := db.Query("SELECT batch_id, ticker, figi, weight FROM targets ORDER BY batch_id, rowid")
+	if err != nil {
+		return fmt.Errorf("query targets: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var (
+			batchID      int
+			ticker, figi string
+			weight       float64
+		)
+
+		if err := rows.Scan(&batchID, &ticker, &figi, &weight); err != nil {
+			return fmt.Errorf("scan target: %w", err)
+		}
+
+		idx, ok := recordIndex[batchID]
+		if !ok || a.batches[idx].Targets == nil {
+			return fmt.Errorf("target for batch %d, which is not a batch with targets", batchID)
+		}
+
+		a.batches[idx].Targets[asset.Asset{Ticker: ticker, CompositeFigi: figi}] = weight
 	}
 
 	return rows.Err()

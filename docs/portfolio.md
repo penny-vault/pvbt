@@ -341,6 +341,23 @@ func (s *MyStrategy) Compute(ctx context.Context, eng *engine.Engine, port portf
 
 Both paths accumulate orders in the same batch. After `Compute` returns, middleware processes the full batch before any order reaches the broker.
 
+### Target weights
+
+Fills use whole shares, so the weights a portfolio ends up holding drift slightly from the weights the strategy asked for. The account therefore also records the weights themselves: after each batch it keeps the strategy's complete target book, with each asset's weight as its intended position value divided by portfolio equity. Shorts are negative, leveraged weights can exceed 1, and cash is the remainder, so it is not in the book.
+
+- `RebalanceTo` replaces the book with the allocation's members. When one call passes several allocations, the last one is the book.
+- `Allocate(asset, w)` sets that asset to `w` and keeps every other target.
+- `Liquidate(asset)` removes that asset from the book.
+- A zero weight removes the asset.
+
+A batch records its book even when it places no orders, such as a rebalance that confirms the current targets. A batch that places only quantity-based `Order` calls records no book, and the previous one stays in effect.
+
+```go
+weights, batchID := acct.TargetWeights() // the most recent book, or nil and 0 if none
+```
+
+The SQLite output saves the book of each batch in the `targets` table (`batch_id`, `ticker`, `figi`, `weight`), which joins to `batches` and `transactions` on `batch_id`. `batches.has_targets` is 1 for every batch that set targets. That flag tells a batch that targeted all cash, which has no rows, from a batch that set no targets. Files written before schema version 10 have no saved targets.
+
 ## Order outcomes and reconciliation
 
 Every order in a batch resolves as either filled or failed. An order fails when it cannot be priced (for example an asset whose intraday history begins after the backtest date), when a risk or margin check rejects it, or -- for a limit order -- when its price is never touched. A failed order does not abort the run: it simply does not fill, and the rest of the batch proceeds.
@@ -381,7 +398,7 @@ for ast, qty := range p.Holdings() {
 }
 ```
 
-After a backtest, `p.Prediction()` returns the trades the strategy would place on the next scheduled trade date, the holdings that would result, and the annotations the strategy recorded during the prediction run. The engine records it automatically at the end of every backtest, and it round-trips through the SQLite output (in the `prediction`, `predicted_transactions`, `predicted_holdings`, and `predicted_annotations` tables). It returns nil when no prediction has been recorded. See [Previewing upcoming trades](engine.md#previewing-upcoming-trades) for details.
+After a backtest, `p.Prediction()` returns the trades the strategy would place on the next scheduled trade date, the holdings that would result, the annotations the strategy recorded during the prediction run, and the [target weights](#target-weights) the run set (nil when it set none). The engine records it automatically at the end of every backtest, and it round-trips through the SQLite output (in the `prediction`, `predicted_transactions`, `predicted_holdings`, `predicted_annotations`, and `predicted_targets` tables). It returns nil when no prediction has been recorded. See [Previewing upcoming trades](engine.md#previewing-upcoming-trades) for details.
 
 ## Short position lifecycle
 

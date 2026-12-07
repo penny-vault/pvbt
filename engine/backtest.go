@@ -649,9 +649,39 @@ func (e *Engine) recordPrediction(ctx context.Context, acct portfolio.PortfolioM
 		Transactions: predictedTxns,
 		Holdings:     predictedHoldings,
 		Annotations:  predictedAnns,
+		Targets:      predictedTargets(acct, predicted),
 	})
 
 	return nil
+}
+
+// targetWeightsProvider is implemented by portfolios that track the
+// strategy's target book, such as *portfolio.Account.
+type targetWeightsProvider interface {
+	TargetWeights() (map[asset.Asset]float64, int)
+}
+
+// predictedTargets returns the target book the prediction run set, or nil
+// when the run set no targets. The prediction clone shares the account's
+// batch history, so the run set targets only if its latest target book
+// comes from a batch newer than the account's.
+func predictedTargets(acct portfolio.PortfolioManager, predicted portfolio.Portfolio) map[asset.Asset]float64 {
+	predictedProvider, ok := predicted.(targetWeightsProvider)
+	if !ok {
+		return nil
+	}
+
+	baseBatchID := 0
+	if baseProvider, ok := acct.(targetWeightsProvider); ok {
+		_, baseBatchID = baseProvider.TargetWeights()
+	}
+
+	targets, batchID := predictedProvider.TargetWeights()
+	if batchID <= baseBatchID {
+		return nil
+	}
+
+	return targets
 }
 
 // housekeepAccount records dividends for held assets and drains broker fills

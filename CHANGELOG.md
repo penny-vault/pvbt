@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-06
+
+### Added
+
+- The account records the strategy's target weights after every batch that calls `RebalanceTo`, `Allocate` or `Liquidate`, including batches that place no trades. These are the weights the strategy asked for, before whole-share rounding. `Account.TargetWeights` returns the current set, the prediction carries the set for the next trade date, and backtest output files store them in new `targets` and `predicted_targets` tables (schema version 10). Files from earlier versions still open, with no targets.
+
 ## [0.15.1] - 2026-12-06
 
 ### Fixed
@@ -535,6 +541,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Save and reload complete backtest results between sessions.
 
 [unreleased]: https://github.com/penny-vault/pvbt/compare/v0.15.1...HEAD
+[0.16.0]: https://github.com/penny-vault/pvbt/compare/v0.15.1...v0.16.0
 [0.15.1]: https://github.com/penny-vault/pvbt/compare/v0.15.0...v0.15.1
 [0.15.0]: https://github.com/penny-vault/pvbt/compare/v0.14.1...v0.15.0
 [0.14.1]: https://github.com/penny-vault/pvbt/compare/v0.14.0...v0.14.1
