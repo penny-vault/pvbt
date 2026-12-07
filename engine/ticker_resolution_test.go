@@ -371,3 +371,52 @@ var _ = Describe("Resolving a ticker that lists after the run starts", func() {
 		}).To(PanicWith(ContainSubstring(`no security held ticker "TQQQ" during 2010-01-04`)))
 	})
 })
+
+// figiStrategy holds one asset parameter and does nothing else.
+type figiStrategy struct {
+	Fund asset.Asset `pvbt:"fund"`
+}
+
+func (s *figiStrategy) Name() string           { return "figi" }
+func (s *figiStrategy) Setup(_ *engine.Engine) {}
+
+func (s *figiStrategy) Describe() engine.StrategyDescription {
+	return engine.StrategyDescription{Schedule: "0 16 * * 1-5"}
+}
+
+func (s *figiStrategy) Compute(_ context.Context, _ *engine.Engine, _ portfolio.Portfolio, _ *portfolio.Batch) error {
+	return nil
+}
+
+var _ = Describe("Resolving a FIGI that has used more than one ticker", func() {
+	// pv-data's rows for Meta Platforms: one per ticker it has used, plus an
+	// unrelated ETF that held META before the rename.
+	var (
+		fbRow     = asset.Asset{CompositeFigi: "BBG000MM2P62", Ticker: "FB", AssetType: asset.AssetTypeCommonStock, Listed: ymd(2012, 5, 18), Delisted: ymd(2022, 6, 9)}
+		metaRow   = asset.Asset{CompositeFigi: "BBG000MM2P62", Ticker: "META", AssetType: asset.AssetTypeCommonStock, Listed: ymd(2022, 6, 9)}
+		metaETF   = asset.Asset{CompositeFigi: "BBG011J1MN62", Ticker: "META", AssetType: asset.AssetTypeETF, Listed: ymd(2021, 6, 30), Delisted: ymd(2022, 1, 29)}
+		metaWhole = asset.Asset{CompositeFigi: "BBG000MM2P62", Ticker: "META", AssetType: asset.AssetTypeCommonStock, Listed: ymd(2012, 5, 18)}
+	)
+
+	DescribeTable("resolves to the FIGI's whole record, whichever order the rows load in",
+		func(ref string, registry []asset.Asset, start, end time.Time) {
+			metrics := []data.Metric{data.MetricClose, data.AdjClose, data.Dividend, data.MetricHigh, data.MetricLow, data.SplitFactor, data.Volume}
+			strategy := &figiStrategy{}
+
+			eng := engine.New(strategy,
+				engine.WithDataProvider(data.NewTestProvider(metrics, makeDailyTestData(start.AddDate(0, 0, -30), 120, []asset.Asset{metaWhole, metaETF}, metrics))),
+				engine.WithAssetProvider(&mockAssetProvider{assets: registry}),
+				engine.WithInitialDeposit(100_000.0),
+			)
+			Expect(engine.ApplyParams(eng, "", map[string]string{"fund": ref})).To(Succeed())
+
+			_, err := eng.Backtest(context.Background(), start, end)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(strategy.Fund).To(Equal(metaWhole))
+		},
+		Entry("bare FIGI, 2023 run", "BBG000MM2P62", []asset.Asset{metaRow, fbRow, metaETF}, ymd(2023, 2, 1), ymd(2023, 2, 28)),
+		Entry("bare FIGI, 2013 run", "BBG000MM2P62", []asset.Asset{fbRow, metaRow, metaETF}, ymd(2013, 2, 1), ymd(2013, 2, 28)),
+		Entry("META@FIGI, 2013 run", "META@BBG000MM2P62", []asset.Asset{metaRow, fbRow, metaETF}, ymd(2013, 2, 1), ymd(2013, 2, 28)),
+		Entry("FB@FIGI, 2023 run", "FB@BBG000MM2P62", []asset.Asset{fbRow, metaRow, metaETF}, ymd(2023, 2, 1), ymd(2023, 2, 28)),
+	)
+})

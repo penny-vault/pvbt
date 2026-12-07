@@ -301,6 +301,12 @@ func (e *Engine) resolveTickerFigi(ref, ticker, figi string, span daySpan) (asse
 			continue
 		}
 
+		// The ticker belonged to the FIGI; use the FIGI's whole record, not
+		// just the period it held this ticker.
+		if merged, ok := e.assetsByFigi[figi]; ok {
+			candidate = merged
+		}
+
 		if !span.holds(candidate) {
 			return asset.Asset{}, fmt.Errorf("security %s (%s) was not listed during %s",
 				ref, describeCandidates([]asset.Asset{candidate}), span.label)
@@ -355,6 +361,35 @@ func (e *Engine) resolveParamAsset(ref string) (asset.Asset, error) {
 	return e.lookupAsset(ref)
 }
 
+// mergeFigiRows combines two registry rows for the same FIGI. The registry
+// holds one row per ticker a security has used (FB, then META), each listed
+// only while it held that ticker. The merged record takes its ticker and
+// other fields from the more recently listed row, is listed from the
+// earliest listing, and is delisted only if every row is, on the latest
+// delisting. A zero listed date means unknown, so it counts as earliest.
+func mergeFigiRows(first, second asset.Asset) asset.Asset {
+	merged := first
+	if second.Listed.After(first.Listed) {
+		merged = second
+	}
+
+	merged.Listed = first.Listed
+	if second.Listed.Before(first.Listed) {
+		merged.Listed = second.Listed
+	}
+
+	switch {
+	case first.Delisted.IsZero() || second.Delisted.IsZero():
+		merged.Delisted = time.Time{}
+	case second.Delisted.After(first.Delisted):
+		merged.Delisted = second.Delisted
+	default:
+		merged.Delisted = first.Delisted
+	}
+
+	return merged
+}
+
 // isCompositeFigiShaped reports whether ref has the form of a composite
 // FIGI: 12 upper-case letters and digits. No ticker is that long.
 func isCompositeFigiShaped(ref string) bool {
@@ -388,7 +423,13 @@ func (e *Engine) loadAssetRegistry(ctx context.Context, first, last time.Time) e
 	for _, item := range allAssets {
 		byTicker[item.Ticker] = append(byTicker[item.Ticker], item)
 
-		if item.CompositeFigi != "" {
+		if item.CompositeFigi == "" {
+			continue
+		}
+
+		if existing, ok := byFigi[item.CompositeFigi]; ok {
+			byFigi[item.CompositeFigi] = mergeFigiRows(existing, item)
+		} else {
 			byFigi[item.CompositeFigi] = item
 		}
 	}
