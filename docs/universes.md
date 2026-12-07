@@ -157,4 +157,4 @@ A subtle but important point: universe membership is resolved at each computatio
 
 This means a strategy that uses `universe.SP500(p)` might see 498 stocks on one date and 503 on another, depending on index changes. The strategy doesn't need to care about this -- it operates on whatever assets are currently available.
 
-For universes created from explicit tickers or configuration, membership is fixed. A universe created with `universe.NewStatic("SPY", "TLT")` always contains those two assets. But the engine still checks that each asset has valid data at each point in time -- if an ETF hadn't been created yet, it won't appear in the universe during that period.
+For universes created from explicit tickers or configuration, membership is fixed. A universe created with `universe.NewStatic("SPY", "TLT")` always contains those two assets. Each entry can also be a composite FIGI or `TICKER@FIGI` (`universe.NewStatic("SPY@BBG000BDTBL9", "VEA@BBG000QVFB47")`), which pins it to one security when a ticker has been reused. An ETF that lists after the run starts stays in the universe, but it has no data (NaN) until it lists.

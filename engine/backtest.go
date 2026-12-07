@@ -64,8 +64,8 @@ func (e *Engine) Backtest(ctx context.Context, start, end time.Time) (portfolio.
 	// The run begins on the first trading day on or after the requested start.
 	start = tradecron.FirstTradingDay(start)
 
-	// Tickers named before the first step resolve against the start date.
-	if err := e.loadAssetRegistry(ctx, start); err != nil {
+	// Tickers resolve against every day of the run.
+	if err := e.loadAssetRegistry(ctx, start, end); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 

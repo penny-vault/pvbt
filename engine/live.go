@@ -42,8 +42,8 @@ func (e *Engine) RunLive(ctx context.Context) (<-chan portfolio.PortfolioManager
 		return nil, fmt.Errorf("engine: assetProvider is required for RunLive")
 	}
 
-	// Tickers named before the first step resolve against today.
-	if err := e.loadAssetRegistry(ctx, time.Now().In(nyc)); err != nil {
+	// Tickers resolve against every day from today on.
+	if err := e.loadAssetRegistry(ctx, time.Now().In(nyc), time.Time{}); err != nil {
 		return nil, fmt.Errorf("engine: %w", err)
 	}
 

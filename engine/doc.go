@@ -231,9 +231,11 @@
 //   - string: plain text (e.g. default:"momentum")
 //   - bool: true or false (e.g. default:"true")
 //   - time.Duration: Go duration string (e.g. default:"720h")
-//   - [asset.Asset]: ticker symbol (e.g. default:"SPY"), resolved via Engine.Asset
-//   - [universe.Universe]: comma-separated tickers (e.g. default:"VOO,SCZ"),
-//     resolved and wrapped in a StaticUniverse via Engine.Universe
+//   - [asset.Asset]: ticker, composite FIGI, or TICKER@FIGI (e.g.
+//     default:"VEA@BBG000QVFB47"), resolved via Engine.Asset
+//   - [universe.Universe]: comma-separated references in the same forms
+//     (e.g. default:"VOO,SCZ"), resolved and wrapped in a StaticUniverse via
+//     Engine.Universe
 //   - [portfolio.WeightedAssetList]: assets with weights (e.g. default:"SPY:0.6,IEF:0.4")
 //   - any type implementing [encoding.TextMarshaler] and
 //     [encoding.TextUnmarshaler], which parses its own text form

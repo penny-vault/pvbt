@@ -127,7 +127,7 @@ Supported field types:
 | `portfolio.WeightedAssetList` | `--holdings SPY:0.6,IEF:0.4` |
 | `[]string` with `choices` | `--factors Value,Momentum` |
 
-Universe fields are parsed as comma-separated ticker lists and resolved to static universes.
+Universe fields are parsed as comma-separated ticker lists and resolved to static universes. Each entry can be a ticker, a composite FIGI, or `TICKER@FIGI`; see [Asset lookup](#asset-lookup).
 
 ## Running your strategy
 
@@ -352,7 +352,17 @@ otherwise the call returns an error. When the option is not set,
 
 ### Asset lookup
 
-`eng.Asset(ticker)` resolves a ticker to an `asset.Asset` using the registered `AssetProvider`. It panics if the ticker is not found, which is appropriate in `Setup` since a missing benchmark or risk-free asset is a fatal configuration error.
+`eng.Asset(ref)` resolves a reference to an `asset.Asset` using the registered `AssetProvider`. It panics if the reference cannot be resolved, which is appropriate in `Setup` since a missing benchmark or risk-free asset is a fatal configuration error.
+
+A reference names one security for the whole run:
+
+- `TICKER@FIGI` (for example `VEA@BBG000QVFB47`) names exactly that security. The run fails if the FIGI never belonged to the ticker.
+- A bare composite FIGI (`BBG000QVFB47`) also names exactly that security.
+- A bare ticker (`VEA`) names the last security to hold the ticker during the run.
+
+Tickers get reused: pv-data has a short-lived 2003 security called VEA as well as the ETF that listed in 2007. Use `TICKER@FIGI` in parameter defaults, presets and `eng.Asset` calls so a backtest can never land on a different company. The same forms work everywhere a ticker does, including universe and weighted-list defaults (`default:"SPY@BBG000BDTBL9,VEA@BBG000QVFB47"`, `default:"VEA@BBG000QVFB47:0.6"`) and `--benchmark`.
+
+A security can list after the run starts. Until it lists it has no price data and orders for it fail, so a strategy should treat its missing prices as "not available yet". The run fails only if the security was not listed on any day of the run.
 
 ## Universes
 

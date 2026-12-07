@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,6 +125,12 @@ func (e *Engine) validateWarmup(ctx context.Context, start, end time.Time) (time
 			}
 		}
 	}
+
+	// A security that lists after the first trade date does not exist yet,
+	// so it has no warmup history to check.
+	strategyAssets = slices.DeleteFunc(strategyAssets, func(candidate asset.Asset) bool {
+		return !candidate.Listed.IsZero() && calendarDay(candidate.Listed) > calendarDay(firstTradeDate)
+	})
 
 	if len(strategyAssets) == 0 {
 		return start, nil

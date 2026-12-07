@@ -37,6 +37,9 @@ type fetchByDateKeyStrategy struct {
 	fetched         *data.DataFrame
 	fetchErr        error
 	capturedCurrent time.Time
+	// currents records CurrentDate on every Compute, including the
+	// prediction Backtest runs after its last day.
+	currents []time.Time
 }
 
 func (s *fetchByDateKeyStrategy) Name() string { return "fetchByDateKeyStrategy" }
@@ -49,6 +52,7 @@ func (s *fetchByDateKeyStrategy) Describe() engine.StrategyDescription {
 
 func (s *fetchByDateKeyStrategy) Compute(ctx context.Context, eng *engine.Engine, _ portfolio.Portfolio, _ *portfolio.Batch) error {
 	s.capturedCurrent = eng.CurrentDate()
+	s.currents = append(s.currents, s.capturedCurrent)
 	s.fetched, s.fetchErr = eng.FetchFundamentalsByDateKey(ctx, s.assets, s.metrics, s.dateKey, s.opts...)
 	return nil
 }
@@ -58,6 +62,7 @@ type fakeByDateKeyProvider struct {
 	*data.TestProvider
 	rows         map[string]map[time.Time]map[data.Metric]float64 // figi -> dateKey -> metric -> value
 	lastMaxEvent time.Time
+	maxEvents    []time.Time // every cap received, in order
 }
 
 func (p *fakeByDateKeyProvider) FetchFundamentalsByDateKey(
@@ -69,6 +74,7 @@ func (p *fakeByDateKeyProvider) FetchFundamentalsByDateKey(
 	maxEventDate time.Time,
 ) (*data.DataFrame, error) {
 	p.lastMaxEvent = maxEventDate
+	p.maxEvents = append(p.maxEvents, maxEventDate)
 	times := []time.Time{dateKey}
 	columns := make([][]float64, len(assets)*len(metrics))
 
@@ -159,6 +165,46 @@ var _ = Describe("Engine.FetchFundamentalsByDateKey", func() {
 
 		spyDK := strategy.fetched.Column(spy, data.FundamentalsDateKey)
 		Expect(time.Unix(int64(spyDK[0]), 0).UTC()).To(Equal(q1))
+	})
+
+	It("caps the event date at the backtest's last day while predicting", func() {
+		spy := asset.Asset{CompositeFigi: "FIGI-SPY", Ticker: "SPY"}
+		testAssets := []asset.Asset{spy}
+		assetProv.assets = testAssets
+
+		q1 := time.Date(2024, 3, 31, 0, 0, 0, 0, time.UTC)
+
+		closeDF := makeDailyDF(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), 180, testAssets, []data.Metric{data.MetricClose})
+		fundProvider := &fakeByDateKeyProvider{
+			TestProvider: data.NewTestProvider(
+				[]data.Metric{data.WorkingCapital, data.FundamentalsDateKey},
+				mustEmptyFundDF(testAssets),
+			),
+		}
+
+		strategy := &fetchByDateKeyStrategy{
+			assets:  testAssets,
+			metrics: []data.Metric{data.WorkingCapital},
+			dateKey: q1,
+		}
+
+		eng := engine.New(strategy,
+			engine.WithDataProvider(data.NewTestProvider([]data.Metric{data.MetricClose}, closeDF), fundProvider),
+			engine.WithAssetProvider(assetProv),
+			engine.WithInitialDeposit(100_000.0),
+		)
+
+		// The backtest's only day is Friday 2024-06-14; the prediction is for
+		// Monday 2024-06-17.
+		_, err := eng.Backtest(context.Background(),
+			time.Date(2024, 6, 14, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 14, 23, 0, 0, 0, time.UTC))
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = eng.PredictedPortfolio(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strategy.fetchErr).NotTo(HaveOccurred())
+		Expect(strategy.capturedCurrent.Format(time.DateOnly)).To(Equal("2024-06-17"))
+		Expect(fundProvider.lastMaxEvent.Format(time.DateOnly)).To(Equal("2024-06-14"))
 	})
 
 	It("returns NaN for assets with no filing at the date_key", func() {
@@ -284,7 +330,12 @@ var _ = Describe("Engine.FetchFundamentalsByDateKey", func() {
 		_, err := eng.Backtest(context.Background(), simStart, simEnd)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(strategy.fetchErr).NotTo(HaveOccurred())
-		Expect(fundProvider.lastMaxEvent).To(Equal(strategy.capturedCurrent))
+
+		// The first Compute is the backtest's own day; later ones are the
+		// prediction, which is capped separately.
+		Expect(strategy.currents).NotTo(BeEmpty())
+		Expect(fundProvider.maxEvents).NotTo(BeEmpty())
+		Expect(fundProvider.maxEvents[0]).To(Equal(strategy.currents[0]))
 	})
 
 	It("forwards the WithAsOfDate value as the event-date cap", func() {
