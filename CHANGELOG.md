@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Strategies can use an active-assets universe of every instrument listed on the simulation date.
-- Daily `AdjOpen`, `AdjHigh` and `AdjLow` prices are available from pv-data.
+- Strategies can use daily `AdjOpen`, `AdjHigh` and `AdjLow` prices.
 - `signal.ATR` can compute from adjusted prices.
 - The simulated broker can charge SEC and FINRA fees on sales, and transactions record fees (schema version 9).
 - `pvbt backtest` has flags to choose the fill model, slippage, spread and market impact.
@@ -58,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Intraday bars load whether pv-data stores them as floating-point numbers or decimals.
+- Backtests that use intraday bars work with the current data source.
 
 ## [0.14.0] - 2026-12-03
 
@@ -248,7 +248,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Snapshots record batches (schema version 4).
 - The risk summary reports average, 90th-percentile and median Ulcer Index.
-- Logs go to a file beside the output database while the progress bar is shown.
+- Logs go to a file beside the output file while the progress bar is shown.
 
 ### Fixed
 
@@ -327,7 +327,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Missing database values appear as NaN instead of 0.
+- Missing metric values appear as NaN instead of 0.
 - K-fold cross-validation excludes the test fold from in-sample scores.
 - Fractional parameter sweeps include the final value.
 - Snapshots include ratings.
