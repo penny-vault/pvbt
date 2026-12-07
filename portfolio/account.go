@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"time"
@@ -34,6 +35,14 @@ import (
 type batchRecord struct {
 	BatchID   int
 	Timestamp time.Time
+
+	// Targets is the strategy's complete target book after this batch:
+	// each asset's intended position value divided by portfolio equity,
+	// with $CASH as the implicit remainder. It is nil when the batch
+	// requested no weights (only quantity-based orders) and an empty,
+	// non-nil map when the strategy targeted all cash. A stored map is
+	// never mutated; a later reconcile pass replaces it.
+	Targets map[asset.Asset]float64
 }
 
 var portfolioAsset = asset.Asset{
@@ -2102,6 +2111,11 @@ func (a *Account) ExecuteBatch(ctx context.Context, batch *Batch) error {
 	}
 
 	batchID := batch.batchID
+
+	if err := a.recordBatchTargets(batch); err != nil {
+		return err
+	}
+
 	a.currentBatchID = batchID
 	a.currentBatch = batch
 
@@ -2235,6 +2249,62 @@ func (a *Account) ExecuteBatch(ctx context.Context, batch *Batch) error {
 	a.drainFillsFromChannel()
 
 	return nil
+}
+
+// recordBatchTargets applies the target-weight operations the batch has
+// accumulated since the last pass to the book in effect before it, and
+// stores the result on the batch's record. The first pass starts from the
+// most recent earlier batch that set targets; a reconcile pass starts from
+// the book its earlier pass stored.
+func (a *Account) recordBatchTargets(batch *Batch) error {
+	if len(batch.targetOps) == batch.targetOpsApplied {
+		return nil
+	}
+
+	idx := batch.batchID - 1
+	if idx < 0 || idx >= len(a.batches) || a.batches[idx].BatchID != batch.batchID {
+		return fmt.Errorf("execute batch: no record for batch %d", batch.batchID)
+	}
+
+	book := a.batches[idx].Targets
+	if book == nil {
+		book, _ = a.targetWeightsBefore(batch.batchID)
+	}
+
+	a.batches[idx].Targets = applyTargetOps(book, batch.targetOps[batch.targetOpsApplied:])
+	batch.targetOpsApplied = len(batch.targetOps)
+
+	return nil
+}
+
+// targetWeightsBefore returns the target book of the most recent batch with
+// an id below batchID that set targets, and that batch's id. It returns nil
+// and 0 when no such batch exists. The returned map is shared with the
+// account and must not be modified.
+func (a *Account) targetWeightsBefore(batchID int) (map[asset.Asset]float64, int) {
+	for idx := len(a.batches) - 1; idx >= 0; idx-- {
+		rec := a.batches[idx]
+		if rec.BatchID < batchID && rec.Targets != nil {
+			return rec.Targets, rec.BatchID
+		}
+	}
+
+	return nil, 0
+}
+
+// TargetWeights returns the strategy's current target book: the weights
+// set by the most recent batch that called RebalanceTo, Allocate or
+// Liquidate, keyed by asset, as position value divided by portfolio
+// equity. Cash is the remainder and is not included. It also returns that
+// batch's id. When no batch has set targets it returns nil and 0. The
+// returned map is a copy the caller may modify.
+func (a *Account) TargetWeights() (map[asset.Asset]float64, int) {
+	book, batchID := a.targetWeightsBefore(math.MaxInt)
+	if book == nil {
+		return nil, 0
+	}
+
+	return maps.Clone(book), batchID
 }
 
 // DrainFills drains any pending fills from the broker's fill channel
@@ -2709,6 +2779,7 @@ func (acct *Account) Clone() PortfolioManager {
 		}
 		copy(predCopy.Transactions, acct.prediction.Transactions)
 		copy(predCopy.Holdings, acct.prediction.Holdings)
+		predCopy.Targets = maps.Clone(acct.prediction.Targets)
 		clone.prediction = predCopy
 	}
 

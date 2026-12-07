@@ -82,6 +82,70 @@ type Batch struct {
 
 	// groups holds order group specifications accumulated during Order calls.
 	groups []OrderGroupSpec
+
+	// targetOps records, in call order, the target-weight changes requested
+	// through RebalanceTo, Allocate and Liquidate. Account.ExecuteBatch
+	// applies them to the previous batch's target book to produce this
+	// batch's book.
+	targetOps []targetOp
+
+	// targetOpsApplied counts the targetOps already applied by ExecuteBatch,
+	// so a reconcile pass applies only the operations added since.
+	targetOpsApplied int
+}
+
+// targetOpKind identifies how a targetOp changes the target book.
+type targetOpKind int
+
+const (
+	// targetReplace replaces the whole book with members (RebalanceTo).
+	targetReplace targetOpKind = iota
+	// targetSet sets one asset's weight and keeps the rest (Allocate).
+	targetSet
+	// targetRemove drops one asset from the book (Liquidate).
+	targetRemove
+)
+
+// targetOp is a single change to the strategy's target book.
+type targetOp struct {
+	kind    targetOpKind
+	members map[asset.Asset]float64
+	asset   asset.Asset
+	weight  float64
+}
+
+// applyTargetOps applies ops to a copy of book and returns the result. The
+// returned map is never nil, so a book emptied by the operations (an
+// all-cash target) stays distinguishable from a batch that set no targets.
+// Zero weights are dropped: an asset targeted at zero is not in the book.
+func applyTargetOps(book map[asset.Asset]float64, ops []targetOp) map[asset.Asset]float64 {
+	result := make(map[asset.Asset]float64, len(book))
+	for ast, weight := range book {
+		result[ast] = weight
+	}
+
+	for _, op := range ops {
+		switch op.kind {
+		case targetReplace:
+			clear(result)
+
+			for ast, weight := range op.members {
+				if weight != 0 {
+					result[ast] = weight
+				}
+			}
+		case targetSet:
+			if op.weight == 0 {
+				delete(result, op.asset)
+			} else {
+				result[op.asset] = op.weight
+			}
+		case targetRemove:
+			delete(result, op.asset)
+		}
+	}
+
+	return result
 }
 
 // NewBatch creates an empty Batch for the given timestamp and portfolio snapshot.
@@ -310,12 +374,16 @@ func applyOrderModifiers(order *broker.Order, mods []OrderModifier) (*bracketMod
 // position value is approximately weight * portfolio value once the order
 // fills at the next bar. A negative weight opens or extends a short position.
 // Allocate is a no-op when the position is already at the target. Bracket and
-// OCO modifiers are not supported.
+// OCO modifiers are not supported. Either way, the batch's target book sets
+// the asset to weight and keeps every other target (see
+// Account.TargetWeights).
 func (b *Batch) Allocate(_ context.Context, ast asset.Asset, weight float64, mods ...OrderModifier) error {
 	targetDollars := weight * b.ProjectedValue()
 	diff := targetDollars - b.projectedPositionValue(ast)
 
 	if diff == 0 {
+		b.recordTarget(targetOp{kind: targetSet, asset: ast, weight: weight})
+
 		return nil
 	}
 
@@ -336,18 +404,32 @@ func (b *Batch) Allocate(_ context.Context, ast asset.Asset, weight float64, mod
 		return fmt.Errorf("portfolio: Allocate does not support bracket or OCO modifiers")
 	}
 
+	b.recordTarget(targetOp{kind: targetSet, asset: ast, weight: weight})
 	b.Orders = append(b.Orders, order)
 
 	return nil
 }
 
+// recordTarget appends op to the batch's target-weight history. Operations on
+// $CASH are ignored: cash is the remainder of the book, not a member of it.
+func (b *Batch) recordTarget(op targetOp) {
+	if op.kind != targetReplace && op.asset.Ticker == "$CASH" {
+		return
+	}
+
+	b.targetOps = append(b.targetOps, op)
+}
+
 // Liquidate appends a single order that closes the named asset's projected
 // position, leaving every other position untouched. A long position is sold
 // and a short position is covered. It is a no-op when the projected position
-// is flat. Bracket and OCO modifiers are not supported.
+// is flat. Bracket and OCO modifiers are not supported. Either way, the asset
+// is removed from the batch's target book (see Account.TargetWeights).
 func (b *Batch) Liquidate(_ context.Context, ast asset.Asset, mods ...OrderModifier) error {
 	qty := b.ProjectedHoldings()[ast]
 	if qty == 0 {
+		b.recordTarget(targetOp{kind: targetRemove, asset: ast})
+
 		return nil
 	}
 
@@ -368,6 +450,7 @@ func (b *Batch) Liquidate(_ context.Context, ast asset.Asset, mods ...OrderModif
 		return fmt.Errorf("portfolio: Liquidate does not support bracket or OCO modifiers")
 	}
 
+	b.recordTarget(targetOp{kind: targetRemove, asset: ast})
 	b.Orders = append(b.Orders, order)
 
 	return nil
@@ -377,7 +460,8 @@ func (b *Batch) Liquidate(_ context.Context, ast asset.Asset, mods ...OrderModif
 // state to the target allocations and appends them to batch.Orders. It
 // mirrors Account.RebalanceTo but uses projectedPositionValue / ProjectedValue
 // so that earlier orders in the batch are taken into account when computing
-// buy/sell amounts.
+// buy/sell amounts. Each allocation replaces the batch's target book with its
+// members, even when no orders are needed (see Account.TargetWeights).
 func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 	for _, alloc := range allocs {
 		// Filter out $CASH entries -- cash is the implicit remainder.
@@ -393,6 +477,8 @@ func (b *Batch) RebalanceTo(_ context.Context, allocs ...Allocation) error {
 			Members:       filtered,
 			Justification: alloc.Justification,
 		}
+
+		b.recordTarget(targetOp{kind: targetReplace, members: filtered})
 
 		totalValue := b.ProjectedValue()
 

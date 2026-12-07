@@ -51,6 +51,13 @@ type Prediction struct {
 	// Value are persisted to the SQLite output; Timestamp and BatchID
 	// refer to the transient prediction clone and are not restored.
 	Annotations []Annotation
+
+	// Targets is the strategy's target book after the predicted batch:
+	// each asset's intended position value divided by portfolio equity,
+	// with cash as the remainder. Unlike Holdings, it carries no
+	// whole-share rounding. It is nil when the prediction run requested no
+	// weights and an empty, non-nil map when it targeted all cash.
+	Targets map[asset.Asset]float64
 }
 
 // SetPrediction stores the outcome of a prediction run on the account.
