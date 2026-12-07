@@ -11,64 +11,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Strategies can name a security by composite FIGI, alone or as `TICKER@FIGI`, anywhere a ticker is accepted.
+- Strategies can name a security by its FIGI, so a ticker that changed hands always means the same company.
 
 ### Fixed
 
-- A backtest no longer crashes when a security it names lists after the run starts. A bare ticker resolves to the last security to hold it during the run.
-- Predicted trades fill at the last backtest close and no longer see data from after the backtest ends.
+- Backtests no longer crash when a security lists after the backtest starts.
+- Predicted trades are no longer missing, and they no longer use prices from after the backtest ends.
 
 ## [0.16.0] - 2026-12-06
 
 ### Added
 
-- The account records the target weights each batch asks for, and backtest output files store them (schema version 10).
+- Backtest results include the target weights the strategy asked for on each trade, including the next predicted trade.
 
 ## [0.15.1] - 2026-12-06
 
 ### Fixed
 
-- A reused ticker resolves to the security that held it during the backtest instead of a different security with no data.
+- Strategies no longer trade the wrong security when a ticker has been reused by another company.
 
 ## [0.15.0] - 2026-12-06
 
 ### Added
 
-- Strategies can use an active-assets universe of every instrument listed on the simulation date.
-- Strategies can use daily `AdjOpen`, `AdjHigh` and `AdjLow` prices.
-- `signal.ATR` can compute from adjusted prices.
-- The simulated broker can charge SEC and FINRA fees on sales, and transactions record fees (schema version 9).
-- `pvbt backtest` has flags to choose the fill model, slippage, spread and market impact.
-- `pvbt backtest` logs progress lines when its output is not a terminal.
+- Strategies can trade every listed security, not just an index.
+- Strategies can use split- and dividend-adjusted open, high and low prices.
+- Backtests can charge SEC and FINRA fees on sales.
+- Backtests can model slippage, spreads and market impact.
+- Backtests show progress when their output goes to a file.
 
 ### Changed
 
-- `pvbt backtest` charges SEC and FINRA fees by default. Pass `--fee-model none` for the old behavior.
-- Rebalancing large portfolios and loading end-of-day prices are faster.
+- Backtests charge SEC and FINRA fees by default, so results are slightly more realistic. Pass `--fee-model none` for the old behavior.
+- Backtests with many positions run faster.
 
 ### Fixed
 
-- `signal.ATR` and `signal.KeltnerChannels` skip bars with missing prices instead of returning NaN.
-- Predicted holdings weights add up to 100% when the portfolio holds shorts.
-- Reports from saved backtests show the final portfolio value, the trade summary and the benchmark actually used.
-- The monthly returns table includes the first month of a run.
-- Rebalances no longer overshoot target weights or have buys rejected by the leverage cap, which now applies to the whole batch.
+- Indicators no longer break on days with missing prices, such as trading halts.
+- Predicted holdings add up to 100% when the portfolio holds shorts.
+- Saved backtest reports show the correct final value, trade summary and benchmark.
+- The monthly returns table includes the first month.
+- Rebalances reach their target weights instead of having buys rejected.
 
 ## [0.14.1] - 2026-12-04
 
-### Changed
+### Fixed
 
-- Backtests that use intraday bars work with the current data source.
+- Backtests that use intraday prices work again.
 
 ## [0.14.0] - 2026-12-03
 
 ### Added
 
-- Strategies can trade on one-off days with `ScheduleOnce` and `ScheduleOnFirstTrade`, and look up `FirstTradeDate`.
+- Strategies can trade on specific dates outside their regular schedule, such as the day a security starts trading.
 
 ### Changed
 
-- Backtests begin on the first trading day on or after the requested start date.
+- Backtests start on the first trading day on or after the requested start date.
 
 ### Fixed
 
@@ -78,354 +77,321 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Strategies can take weighted asset lists, restrict parameters with `choices`, `min` and `max` tags, and define their own parameter types.
+- Strategies can take weighted lists of assets as parameters, and limit parameters to allowed values or ranges.
 
 ### Fixed
 
-- Studies and child strategies apply presets and overrides to all parameters, and universe flags work without a default.
+- Studies and multi-strategy portfolios apply presets and overrides to every parameter.
 
 ## [0.12.3] - 2026-12-02
 
 ### Security
 
-- Updated dependencies fix known vulnerabilities.
+- Fixed known vulnerabilities in third-party dependencies.
 
 ## [0.12.2] - 2026-07-14
 
 ### Added
 
-- Predictions capture the strategy's annotations (schema version 7).
+- Predicted trades include the strategy's notes explaining them.
 
 ## [0.12.1] - 2026-07-14
 
 ### Changed
 
-- Updated all dependencies.
+- Updated third-party dependencies.
 
 ## [0.12.0] - 2026-07-14
 
 ### Added
 
-- Every backtest predicts the trades for the next scheduled trade date and stores them in the output file (schema version 6).
+- Every backtest predicts the trades for the next trade date.
 
 ## [0.11.1] - 2026-07-02
 
 ### Fixed
 
-- Schedules fire at the right times in every timezone, including `@monthbegin`, `@quarterbegin` and intraday schedules in live mode.
-- Intraday strategies no longer see the current day's close before it prints.
-- Risk middleware (drawdown breaker, position count, volatility scaler) and tax lot handling behave as documented.
-- Technical indicators fetch enough history and use their standard formulas.
-- Performance metrics no longer count deposits and withdrawals as returns, and windowed metrics use only their window.
-- Studies sweep parameter ranges correctly, and Bayesian optimization learns from every run.
-- Large batches no longer deadlock, and fills match their orders.
-- Many live-broker fixes for Schwab, TradeStation, IBKR, E*TRADE, Alpaca, Tradier, Webull and tastytrade.
+- Schedules fire at the right times in every timezone.
+- Intraday strategies no longer see the day's closing price before the close.
+- Risk and tax controls behave as documented.
+- Technical indicators give correct values.
+- Performance metrics no longer count deposits and withdrawals as returns.
+- Parameter optimization explores ranges correctly.
+- Large rebalances no longer hang.
+- Many fixes to live trading with Schwab, TradeStation, Interactive Brokers, E*TRADE, Alpaca, Tradier, Webull and tastytrade.
 
 ## [0.11.0] - 2026-06-08
 
 ### Added
 
-- The `report` command re-renders a saved backtest.
-- Strategies can set or close a single position without rebalancing, and react to fills before a batch is final.
+- The `report` command shows the report for a saved backtest.
+- Strategies can adjust or close one position without rebalancing everything.
+- Strategies can respond to how their orders filled.
 
 ### Changed
 
-- Intraday firings value the account at the live minute price, and intraday backtests run faster.
+- Intraday backtests use live minute prices for sizing orders, and run faster.
 
 ### Fixed
 
-- An intraday order that cannot be priced fails on its own instead of aborting the backtest.
+- An intraday order that cannot be priced no longer stops the backtest.
 
 ## [0.10.4] - 2026-06-01
 
 ### Fixed
 
-- A backtest's recorded end date is the last day actually simulated.
+- Backtests report the correct end date.
 
 ## [0.10.3] - 2026-05-27
 
 ### Fixed
 
-- Backtests run before end-of-day data is published no longer liquidate positions.
+- Backtests run before the day's closing prices are available no longer sell every position.
 
 ## [0.10.2] - 2026-05-26
 
 ### Fixed
 
-- Strategies that fire at the market open fill from end-of-day bars again.
+- Strategies that trade at the market open fill at the right prices again.
 
 ## [0.10.1] - 2026-05-26
 
 ### Fixed
 
-- Backtests, snapshots and studies include the requested end date.
+- Backtests include their last day.
 
 ## [0.10.0] - 2026-05-25
 
 ### Added
 
-- Strategies can use 1-minute bars and fire several times a day.
-- Accounts enforce a Reg T margin model, configurable with `--margin-model`, `--max-leverage` and `--gross-maintenance-leverage`.
-- Schedules can fire outside market hours with the `AllHours` session.
+- Strategies can trade several times a day using minute prices.
+- Backtests model margin accounts, with configurable leverage limits.
+- Schedules can fire outside market hours.
 
 ### Changed
 
-- The default margin model is Reg T. Pass `--margin-model cash` for the old behavior.
-- Exceeding `MaxLeverage` through price moves no longer forces liquidation.
+- Backtests use a margin account by default. Pass `--margin-model cash` for the old behavior.
 
 ### Fixed
 
-- Reports no longer show huge negative dollar values, and transactions with non-finite values are dropped.
+- Reports no longer show nonsense dollar amounts.
 
 ## [0.9.3] - 2026-05-05
 
 ### Added
 
-- Snapshots report benchmark versions of every metric.
-- After-tax TWRR and CAGR are available for the portfolio and the benchmark.
+- Every metric is also reported for the benchmark.
+- After-tax returns are reported for the portfolio and the benchmark.
 
 ### Changed
 
-- Metrics are omitted when the window has too little data, instead of reported as zero.
+- Metrics are left out when there is too little data instead of shown as zero.
 
 ### Fixed
 
-- `CAGR` no longer counts deposits and withdrawals as growth.
+- CAGR no longer counts deposits and withdrawals as growth.
 
 ## [0.9.2] - 2026-05-04
 
 ### Fixed
 
-- Tax metrics honor the requested window.
+- Tax metrics report the requested period instead of all history.
 
 ## [0.9.1] - 2026-05-03
 
 ### Added
 
-- `study optimize` and `study stress-test` support `--format text` and `--cash`.
+- Optimization and stress-test results can be printed as text, and their starting cash can be set.
 
 ### Fixed
 
-- Parameters set to zero keep that value instead of the default.
-- `study optimize` and `study stress-test` apply strategy flags and ranges correctly.
-- Backtests refuse to run with no starting cash.
-- Index universe members carry full asset metadata, and provider errors are logged.
+- Parameters set to zero stay zero.
+- Optimization and stress tests use the strategy's settings.
+- Strategies filtering stocks by sector or industry work with index universes.
 
 ## [0.9.0] - 2026-05-03
 
 ### Added
 
-- Single-ticker parameters can be overridden from the command line.
-- Splice universes extend backtests of recent tickers with a historical proxy.
+- Backtests of recently listed funds can extend further back by substituting a similar older fund.
 
 ## [0.8.2] - 2026-05-02
 
 ### Fixed
 
-- Backtests ending past the data no longer liquidate every position.
+- Backtests ending after the latest available prices no longer sell every position.
 
 ## [0.8.1] - 2026-05-01
 
 ### Changed
 
-- Economic indicators use the `FRED:` prefix, such as `FRED:DGS3MO`.
+- Economic indicators are named with a `FRED:` prefix, such as `FRED:DGS3MO`.
 
 ## [0.8.0] - 2026-04-24
 
 ### Added
 
-- Snapshots record each position's daily value and quantity (schema version 5).
+- Backtest results include each position's daily value.
 
 ## [0.7.7] - 2026-04-23
 
 ### Added
 
-- `backtest --json` writes output as JSON Lines.
+- Backtests can write their output as JSON for other tools.
 
 ## [0.7.6] - 2026-04-21
 
 ### Added
 
-- Snapshots record batches (schema version 4).
-- The risk summary reports average, 90th-percentile and median Ulcer Index.
-- Logs go to a file beside the output file while the progress bar is shown.
+- Backtest results show holdings after each trade.
+- The risk summary includes more Ulcer Index measures.
 
 ### Fixed
 
-- The Ulcer Index matches TradingView's definition.
+- The Ulcer Index matches the standard definition.
 
 ## [0.7.5] - 2026-04-18
 
 ### Fixed
 
-- Snapshot replay returns fundamentals for periods ending on a trading day.
+- Replayed backtests return the same fundamentals as the original run.
 
 ## [0.7.4] - 2026-04-18
 
 ### Fixed
 
-- Snapshots capture `FetchFundamentalsByDateKey` calls.
+- Backtests of strategies that screen on fundamentals can be saved for replay.
 
 ## [0.7.3] - 2026-04-18
 
 ### Added
 
-- `engine.WithAsOfDate` limits which filings `FetchFundamentalsByDateKey` sees.
+- Strategies can screen on fundamentals as of an earlier date.
 
 ## [0.7.2] - 2026-04-18
 
 ### Added
 
-- Strategies can fetch fundamentals for a specific reporting period.
+- Strategies can use fundamentals from a specific reporting period.
 
 ## [0.7.1] - 2026-04-15
 
 ### Fixed
 
-- Long backtests no longer crash when recent risk-free data is missing.
+- Long backtests no longer crash near the end.
 
 ## [0.7.0] - 2026-04-14
 
 ### Added
 
-- Strategy binaries accept `--cpu-profile`.
-- `pvbt backtest` shows a progress bar, and strategies can observe progress with `WithProgressCallback`.
-- Strategies can use the `universe.USTradable` universe of liquid US stocks.
-- Assets carry metadata such as name, type, exchange, sector and listing dates.
-- Strategies can choose the fundamental data dimension with `SetFundamentalDimension`.
-- Parameters can be marked test-only.
+- Backtests show a progress bar.
+- Strategies can use a universe of liquid US stocks.
+- Strategies can filter assets by sector, industry, type and exchange.
+- Strategies can choose which fundamentals they see, as reported or as restated.
 
 ### Changed
 
-- Long backtests run significantly faster.
+- Long backtests run much faster.
 
 ### Fixed
 
-- `--preset` applies to fields without a `pvbt` tag.
-- Fundamentals are forward-filled between filings and on non-trading days.
+- Presets apply to every parameter.
+- Fundamentals are available on every day, not only on filing dates.
 
 ## [0.6.0] - 2026-04-06
 
 ### Added
 
-- Schedules support `@daily`, `@quarterbegin` and `@quarterend`.
-- Strategies can use S&P 500 and Nasdaq 100 universes with historical membership.
-- Live trading through Webull, E*TRADE and TradeStation.
-- Mean reversion signals: Z-Score, Hurst exponent and pairs trading signals.
+- Daily and quarterly schedules.
+- S&P 500 and Nasdaq 100 universes with historical membership.
+- Live trading with Webull, E*TRADE and TradeStation.
+- Mean reversion and pairs trading signals.
 
 ### Changed
 
-- **Breaking:** `IndexProvider.IndexMembers` also returns constituent weights.
-- **Breaking:** `Universe.Prefetch` is removed.
-- **Breaking:** `Universe.At` no longer takes a date.
-- **Breaking:** Index names are `"sp500"` and `"ndx100"`.
-- **Breaking:** `Portfolio.Holdings` returns a map.
-- **Breaking:** `Portfolio` has a `View(start, end)` method.
-- **Breaking:** Optimization objectives use `portfolio.Rankable` values.
-- Optimization reports show equity curves for the top 10 combinations.
-- Backtests with rated universes and broker fills run faster.
+- **Breaking:** Several strategy APIs changed: `Universe.At` no longer takes a date, `Portfolio.Holdings` returns a map, and index names are `"sp500"` and `"ndx100"`.
+- Backtests run faster.
 
 ### Fixed
 
-- Missing metric values appear as NaN instead of 0.
-- K-fold cross-validation excludes the test fold from in-sample scores.
-- Fractional parameter sweeps include the final value.
-- Snapshots include ratings.
+- Missing values appear as NaN instead of 0.
+- Cross-validation and parameter sweeps give correct results.
 
 ## [0.5.0] - 2026-03-25
 
 ### Added
 
-- New signals: RSI, MACD, Bollinger Bands, moving average crossover, ATR, Stochastic, Williams %R, CCI, Keltner, Donchian and volume signals.
-- DataFrames support exponential moving averages.
-- Fill models for the simulated broker: VWAP, spread, market impact and slippage.
-- Risk and tax middleware can be configured with `pvbt.toml`, `--risk-profile` and `--tax`, and shown with `pvbt config`.
-- Live trading through Tradier and Interactive Brokers.
-- `study optimize` searches for the best parameters, and parameter flags accept ranges.
-- The `pvbt library` TUI shows strategy descriptions, supports search and can uninstall strategies.
-- Backtests liquidate positions in delisted assets.
+- Many new technical indicators, including RSI, MACD, Bollinger Bands and volume signals.
+- Realistic fills with slippage, spreads and market impact.
+- Risk and tax controls configurable without changing the strategy.
+- Live trading with Tradier and Interactive Brokers.
+- Parameter optimization with out-of-sample validation.
+- The `pvbt library` browser for finding, reading about and removing strategies.
+- Backtests sell positions in delisted securities.
 
 ### Changed
 
-- **Breaking:** Transaction type constants moved from `portfolio` to `asset`.
+- **Breaking:** Transaction types moved from the `portfolio` package to `asset`.
 - `pvbt library` replaces `discover`, `list` and `remove`.
-- `broker.IsTransient` is renamed `broker.IsRetryableError`.
 
 ### Fixed
 
-- `DataFrame.Assets()` removes duplicates.
-- TWRR no longer counts deposits and withdrawals as returns.
+- Returns no longer count deposits and withdrawals.
 
 ## [0.4.0] - 2026-03-22
 
 ### Added
 
-- Live trading through Alpaca and Charles Schwab.
-- The `study` command, with stress-test and Monte Carlo studies.
+- Live trading with Alpaca and Charles Schwab.
+- Studies that run a strategy many ways, including historical crisis stress tests and Monte Carlo tests.
 
 ### Changed
 
 - Backtests run about 9x faster and use 14x less memory.
 - **Breaking:** `NewDataFrame` takes one slice per column.
 
-### Fixed
-
-- Benchmark-relative metrics no longer crash on NaN values.
-
 ## [0.3.0] - 2026-03-21
 
 ### Added
 
-- Backtests check warmup data before starting.
-- Inverse volatility, market cap and risk parity weighting, and asset correlation.
+- New weighting methods: inverse volatility, market cap and risk parity.
 - The `describe` command and the `--preset` and `--benchmark` flags.
-- Risk and tax middleware, with pre-built risk profiles.
-- Strategies can combine other strategies into one portfolio.
-- Trades record their maximum favorable and adverse excursions.
-- Live trading through tastytrade.
+- Risk controls and tax-loss harvesting that work with any strategy.
+- Portfolios of strategies.
+- Live trading with tastytrade.
 - Bracket and OCO orders.
-- Short selling with margin, borrow fees and stock splits.
+- Short selling with margin.
 
 ### Changed
 
-- **Breaking:** `engine.DescribeStrategy` takes a `Strategy`.
-- **Breaking:** Strategies declare their schedule in `Describe()` and the benchmark comes from `--benchmark`.
-- **Breaking:** `Compute` receives a `*portfolio.Batch` for orders and annotations, and `Portfolio` is read-only.
-- **Breaking:** `PortfolioSnapshot`, `TradeDetail` and `TradeMetrics` have new members.
-- **Breaking:** The broker rejects short sales that violate initial margin, and fills arrive on a channel.
-- **Breaking:** `universe.DataSource` is an alias for `data.DataSource`, and `Annotation.Timestamp` is a `time.Time`.
+- **Breaking:** Strategies place orders through a batch, declare their schedule in `Describe()`, and get the benchmark from `--benchmark`.
 
 ## [0.2.0] - 2026-03-17
 
 ### Added
 
 - A terminal backtest report.
-- Portable SQLite snapshots for offline testing.
+- Saved snapshots for testing strategies offline.
 - Index-based universes.
-- New metrics: ForwardPE, PEG, PriceToCashFlow, Beta and `RiskAdjustedPct`.
+- New metrics: ForwardPE, PEG, PriceToCashFlow and Beta.
 
 ### Changed
 
-- DGS3MO is the risk-free rate for all metrics.
-- Metrics use the data's actual frequency and corrected formulas for alpha, Treynor and withdrawal rates.
-
-### Removed
-
-- `engine.RiskFreeAsset()`.
+- Metrics use the 3-month Treasury yield as the risk-free rate.
 
 ### Fixed
 
-- Backtests skip market holidays, and schedules respect early closes.
-- CLI flags are honored on every subcommand.
+- Backtests skip market holidays.
+- Command-line flags work on every command.
 
 ## [0.1.0] - 2026-03-14
 
 ### Added
 
 - Backtest and live trade strategies with the same code.
-- An interactive terminal UI for backtest results.
+- An interactive terminal view of backtest results.
 - 30+ performance metrics.
-- Built-in signals, selectors, weighting and universe filters.
+- Built-in signals, weighting and universes.
 - Trade previews, annotations and saved backtests.
 
 [unreleased]: https://github.com/penny-vault/pvbt/compare/v0.16.1...HEAD
